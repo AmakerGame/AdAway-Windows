@@ -13,4 +13,7 @@
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets\AdAwayLogo.png" />
+  </ItemGroup>
 </Project>
