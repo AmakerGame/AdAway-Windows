@@ -2,6 +2,7 @@
 #include <shlobj.h>
 #include <wchar.h>
 #include <stdlib.h>
+#include <stdio.h>
 
 static void SetPath(wchar_t *out, size_t cch, const wchar_t *base, const wchar_t *leaf)
 {

@@ -4,6 +4,7 @@
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 
 #define SOURCE_LIMIT (32u * 1024u * 1024u)
 #define LINE_LIMIT 8192

@@ -3,6 +3,7 @@
 #include <shellapi.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 
 #define ID_HOME 1001
 #define ID_SOURCES 1002
@@ -18,9 +19,9 @@ static HWND Add(HWND parent, const wchar_t *klass, const wchar_t *text, DWORD st
 { return CreateWindowExW(0, klass, text, WS_CHILD|WS_VISIBLE|style, 0,0,10,10,parent,(HMENU)(INT_PTR)id,GetModuleHandleW(NULL),NULL); }
 static void Place(HWND h,int x,int y,int w,int height){if(h)MoveWindow(h,x,y,w,height,TRUE);}
 static void SaveEdits(void);
-static void LabelNow(HWND hwnd,int x,int y,const wchar_t *s){HDC dc=GetDC(hwnd);Text(dc,x,y,s,15,MUTED,FALSE);ReleaseDC(hwnd,dc);}
 static void Text(HDC dc,int x,int y,const wchar_t *s,int size,COLORREF color,BOOL bold)
 { HFONT f=CreateFontW(-size,0,0,0,bold?FW_BOLD:FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI"); HFONT old=SelectObject(dc,f); SetBkMode(dc,TRANSPARENT); SetTextColor(dc,color); TextOutW(dc,x,y,s,(int)wcslen(s)); SelectObject(dc,old); DeleteObject(f); }
+static void LabelNow(HWND hwnd,int x,int y,const wchar_t *s){HDC dc=GetDC(hwnd);Text(dc,x,y,s,15,MUTED,FALSE);ReleaseDC(hwnd,dc);}
 static void Card(HDC dc,int x,int y,int w,int h){HBRUSH b=CreateSolidBrush(CARD); RECT r={x,y,x+w,y+h}; FillRect(dc,&r,b); DeleteObject(b);}
 static void ClearControls(HWND hwnd){HWND c=GetWindow(hwnd,GW_CHILD);while(c){HWND next=GetWindow(c,GW_HWNDNEXT);DestroyWindow(c);c=next;}g_app.sourceList=g_app.sourceNameEdit=g_app.sourceUrlEdit=g_app.allowEdit=g_app.blockEdit=NULL;}
 static void Layout(HWND hwnd)
