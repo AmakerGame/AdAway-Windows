@@ -61,7 +61,20 @@ typedef struct WorkerData {ApplyResult result;RuleSet blocked,allowed,redirected
 static DWORD WINAPI ApplyWorker(void *arg){WorkerData *d=(WorkerData*)arg;RuleSet_Init(&d->blocked);RuleSet_Init(&d->allowed);RuleSet_Init(&d->redirected);if(Blocklist_Build(&g_app.settings,&d->blocked,&d->allowed,&d->redirected,&d->result)){if(!Hosts_Apply(&g_app.settings,&d->blocked,&d->allowed,&d->redirected)){d->result.success=FALSE;wcscpy_s(d->result.message,512,L"Could not update the Windows hosts file. Run AdAway as administrator.");}else d->result.success=TRUE;}PostMessageW(g_app.window,WM_APP_DONE,0,(LPARAM)d);return 0;}
 void UI_StartApply(HWND hwnd){if(g_app.busy)return;g_app.busy=TRUE;wcscpy_s(g_app.status,256,L"Updating host sources…");InvalidateRect(hwnd,NULL,TRUE);WorkerData*d=calloc(1,sizeof(*d));if(!d){g_app.busy=FALSE;return;}HANDLE t=CreateThread(NULL,0,ApplyWorker,d,0,NULL);if(t)CloseHandle(t);else{free(d);g_app.busy=FALSE;}}
 typedef struct HomeGeometry {int area,barY,header,statY,statH,sourceY,sourceH,tileY,tileCardY,tileH,margin,tileW,gap;} HomeGeometry;
-static HomeGeometry HomeGeo(int w,int h){HomeGeometry g;g.area=h;if(g.area<300)g.area=300;g.barY=h-64;g.header=(int)(g.area*.25);g.statY=(int)(g.area*.203);g.statH=(int)(g.area*.094);g.sourceY=(int)(g.area*.32);g.sourceH=(int)(g.area*.129);g.tileY=(int)(g.area*.48);g.tileCardY=g.tileY;g.tileH=(int)(g.area*.078);g.margin=(int)(w*.037);g.gap=(int)(w*.054);g.tileW=(w-2*g.margin-2*g.gap)/3;return g;}
+static HomeGeometry HomeGeo(int w,int h)
+{
+ HomeGeometry g={0};g.area=h;g.barY=h-64;
+ /* Keep Android's 25% header and card spacing, while card contents stay
+    readable at ordinary desktop window sizes. */
+ g.header=(int)(h*.25);g.statH=96;g.statY=g.header-g.statH/2;
+ g.sourceH=132;g.sourceY=g.statY+g.statH+24;
+ g.tileH=80;g.tileY=g.sourceY+g.sourceH+34;g.tileCardY=g.tileY;
+ g.margin=24;if(w<760)g.margin=20;
+ int inner=w-2*g.margin;if(inner<300)inner=300;
+ /* The official layout gives each spacer one fifth of a card's width. */
+ g.gap=(int)(inner*(.2/3.4));g.tileW=(inner-2*g.gap)/3;
+ return g;
+}
 static void DrawHome(HDC dc,HWND hwnd,int w,int h)
 {
  HomeGeometry g=HomeGeo(w,h);RECT all={0,0,w,h},red={0,0,w,g.header};HBRUSH bg=CreateSolidBrush(BG),rh=CreateSolidBrush(RED);FillRect(dc,&all,bg);FillRect(dc,&red,rh);DeleteObject(bg);DeleteObject(rh);
@@ -78,7 +91,7 @@ static void DrawHome(HDC dc,HWND hwnd,int w,int h)
  int rx=sx+sw-40,cy=sy+42;Ring(dc,rx,cy,11,PALE,4);MoveToEx(dc,rx+8,cy-10,NULL);LineTo(dc,rx+15,cy-10);LineTo(dc,rx+15,cy-3);MoveToEx(dc,rx-8,cy+10,NULL);LineTo(dc,rx-15,cy+10);LineTo(dc,rx-15,cy+3);int dy=sy+sh-37;MoveToEx(dc,rx,dy-11,NULL);LineTo(dc,rx,dy+4);MoveToEx(dc,rx-8,dy-2,NULL);LineTo(dc,rx,dy+6);LineTo(dc,rx+8,dy-2);MoveToEx(dc,rx-11,dy+10,NULL);LineTo(dc,rx+11,dy+10);
  const wchar_t*line1[]={L"Show DNS request",L"Show help",L"Support the"};const wchar_t*line2[]={L"log",L"and tips",L"project"};for(int i=0;i<3;i++){int x=g.margin+i*(g.tileW+g.gap),cx=x+g.tileW/2;Card(dc,x,g.tileCardY,g.tileW,g.tileH);Ring(dc,cx,g.tileCardY,16,PALE,3);if(i==0){MoveToEx(dc,cx-8,g.tileCardY-4,NULL);LineTo(dc,cx+8,g.tileCardY-4);MoveToEx(dc,cx-8,g.tileCardY+2,NULL);LineTo(dc,cx+3,g.tileCardY+2);MoveToEx(dc,cx-8,g.tileCardY+8,NULL);LineTo(dc,cx+1,g.tileCardY+8);}else if(i==1){CenterText(dc,cx-12,g.tileCardY-15,24,L"?",22,PALE,TRUE);}else{CenterText(dc,cx-16,g.tileCardY-14,32,L"♥",24,PALE,TRUE);}int cytext=g.tileCardY+34;CenterText(dc,x,cytext,g.tileW,line1[i],15,MUTED,FALSE);CenterText(dc,x,cytext+20,g.tileW,line2[i],15,MUTED,FALSE);}
  if(g_app.busy||g_app.status[0])CenterText(dc,textX,sy+sh-20,textW,g_app.busy?L"Updating hosts…":g_app.status,13,PALE,FALSE);
- RECT bar={0,g.barY,w,h};HBRUSH bb=CreateSolidBrush(BAR);FillRect(dc,&bar,bb);DeleteObject(bb);int my= g.barY+35;HPEN mp=CreatePen(PS_SOLID,4,PALE);HGDIOBJ old=SelectObject(dc,mp);for(int i=-1;i<=1;i++){MoveToEx(dc,24,my+i*9,NULL);LineTo(dc,48,my+i*9);}SelectObject(dc,old);DeleteObject(mp);
+ RECT bar={0,g.barY,w,h};HBRUSH bb=CreateSolidBrush(BAR);FillRect(dc,&bar,bb);DeleteObject(bb);int my= g.barY+35;HPEN mp=CreatePen(PS_SOLID,4,PALE);HGDIOBJ old=SelectObject(dc,mp);for(int i=-1;i<=1;i++){MoveToEx(dc,g.margin,my+i*9,NULL);LineTo(dc,g.margin+24,my+i*9);}SelectObject(dc,old);DeleteObject(mp);
   HBRUSH shadow=CreateSolidBrush(RGB(8,8,8)),fab=CreateSolidBrush(RED);HPEN no=CreatePen(PS_NULL,0,RED);ob=SelectObject(dc,shadow);op=SelectObject(dc,no);Ellipse(dc,w/2-38,g.barY-42,w/2+38,g.barY+34);SelectObject(dc,ob);DeleteObject(shadow);ob=SelectObject(dc,fab);op=SelectObject(dc,no);Ellipse(dc,w/2-34,g.barY-50,w/2+34,g.barY+18);SelectObject(dc,ob);SelectObject(dc,op);DeleteObject(fab);DeleteObject(no);CenterText(dc,w/2-25,g.barY-34,50,g_app.protectionOn?L"Ⅱ":L"▶",27,FG,TRUE);
   if(g_app.drawerOpen){RECT dr={0,g.barY-154,w,g.barY};HBRUSH dbr=CreateSolidBrush(BAR);FillRect(dc,&dr,dbr);DeleteObject(dbr);Text(dc,28,g.barY-132,L"GitHub project",18,FG,FALSE);Text(dc,28,g.barY-78,L"Preferences",18,FG,FALSE);}
 }
@@ -93,7 +106,9 @@ static void SaveEdits(void){if(g_app.page==PAGE_SOURCES&&g_app.selectedSource>=0
 LRESULT CALLBACK MainWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
 {
  switch(msg){case WM_CREATE:g_app.font=GetStockObject(DEFAULT_GUI_FONT);g_app.page=PAGE_HOME;g_app.selectedSource=-1;Layout(hwnd);return 0;
- case WM_SIZE:if(g_app.page==PAGE_RULES||g_app.page==PAGE_SOURCES)SaveEdits();Layout(hwnd);return 0;
+ case WM_GETMINMAXINFO:{MINMAXINFO*mi=(MINMAXINFO*)lp;mi->ptMinTrackSize.x=720;mi->ptMinTrackSize.y=560;return 0;}
+ case WM_ERASEBKGND:return 1;
+ case WM_SIZE:if(g_app.page==PAGE_RULES||g_app.page==PAGE_SOURCES)SaveEdits();Layout(hwnd);InvalidateRect(hwnd,NULL,TRUE);return 0;
  case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(hwnd,&ps);RECT r;GetClientRect(hwnd,&r);if(g_app.page==PAGE_HOME){DrawHome(dc,hwnd,r.right,r.bottom);}else{HBRUSH b=CreateSolidBrush(BG);FillRect(dc,&r,b);DeleteObject(b);Text(dc,24,22,L"‹  AdAway",20,FG,TRUE);if(g_app.page==PAGE_SOURCES){Text(dc,24,68,L"Hosts sources",22,FG,TRUE);Text(dc,24,102,L"Select sources to include, then return to Overview and apply.",14,MUTED,FALSE);}else if(g_app.page==PAGE_RULES){Text(dc,24,68,L"Your lists",22,FG,TRUE);}else{Text(dc,24,68,L"Preferences",22,FG,TRUE);Card(dc,24,112,r.right-48,108);Text(dc,44,130,L"Hosts installation",18,FG,TRUE);Text(dc,44,164,L"Windows hosts file",15,MUTED,FALSE);Text(dc,44,188,L"Restore the saved original file",15,MUTED,FALSE);}}EndPaint(hwnd,&ps);return 0;}
  case WM_LBUTTONUP:if(g_app.page==PAGE_HOME){HomeClick(hwnd,GET_X_LPARAM(lp),GET_Y_LPARAM(lp));return 0;}if(GET_Y_LPARAM(lp)<52){UI_SetPage(hwnd,PAGE_HOME);return 0;}break;
  case WM_COMMAND:{int id=LOWORD(wp);if(id==ID_HOME){SaveEdits();UI_SetPage(hwnd,PAGE_HOME);return 0;}if(id==ID_SOURCES){SaveEdits();UI_SetPage(hwnd,PAGE_SOURCES);return 0;}if(id==ID_RULES){SaveEdits();UI_SetPage(hwnd,PAGE_RULES);return 0;}if(id==ID_APPLY){SaveEdits();UI_StartApply(hwnd);return 0;}if(id==ID_RESTORE){if(Hosts_Restore(&g_app.settings)){g_app.protectionOn=FALSE;g_app.blockedCount=g_app.allowedCount=g_app.redirectedCount=0;wcscpy_s(g_app.status,256,L"Original hosts file restored.");}else MessageBoxW(hwnd,L"Could not restore the backup hosts file.",APP_TITLE,MB_ICONERROR);InvalidateRect(hwnd,NULL,TRUE);return 0;}if(id==ID_SAVE){SaveEdits();UI_SetPage(hwnd,g_app.page);return 0;}if(id==ID_ADD){SaveEdits();if(g_app.settings.sourceCount<MAX_SOURCES){int i=g_app.settings.sourceCount++;HostSource*s=&g_app.settings.sources[i];wcscpy_s(s->name,MAX_SOURCE_NAME,L"New hosts source");wcscpy_s(s->url,MAX_SOURCE_URL,L"https://");s->enabled=TRUE;g_app.selectedSource=i;Settings_Save(&g_app.settings);Layout(hwnd);}return 0;}if(id==ID_TOGGLE_SOURCE&&g_app.selectedSource>=0&&g_app.selectedSource<g_app.settings.sourceCount){SaveEdits();g_app.settings.sources[g_app.selectedSource].enabled=!g_app.settings.sources[g_app.selectedSource].enabled;Settings_Save(&g_app.settings);UI_SetPage(hwnd,PAGE_SOURCES);return 0;}if(id==1&&HIWORD(wp)==LBN_SELCHANGE){SaveEdits();g_app.selectedSource=(int)SendMessageW(g_app.sourceList,LB_GETCURSEL,0,0);if(g_app.selectedSource>=0){HostSource*s=&g_app.settings.sources[g_app.selectedSource];SetWindowTextW(g_app.sourceNameEdit,s->name);SetWindowTextW(g_app.sourceUrlEdit,s->url);}return 0;}break;}
