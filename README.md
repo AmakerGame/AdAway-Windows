@@ -3,7 +3,7 @@
 [![Windows portable builds](https://github.com/AmakerGame/AdAway-Windows/actions/workflows/windows.yml/badge.svg)](https://github.com/AmakerGame/AdAway-Windows/actions/workflows/windows.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE.md)
 
-A community Windows port inspired by the official [AdAway](https://github.com/AdAway/AdAway) project. This native C application manages advertising and tracking hostnames in the Windows system hosts file.
+A community Windows port based on the official [AdAway](https://github.com/AdAway/AdAway) project. Its native C home screen is translated from the official AdAway 6.1.4 `home_content.xml` and `home_activity.xml`; the original UI source files used for the translation are included in `src/AdAway.Windows/Assets/OfficialAdAwayUI`. The app manages advertising and tracking hostnames in the Windows system hosts file.
 
 ## Portable downloads
 
