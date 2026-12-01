@@ -168,7 +168,7 @@ void RuleSet_Sort(RuleSet *set)
 {
     if (set->count > 1) {
         qsort(set->items, set->count, sizeof(Rule), CompareRule);
-        Rehash(set, set->slotCount);
+        if (!Rehash(set, set->slotCount)) g_ruleAddFailed = TRUE;
     }
 }
 
@@ -323,7 +323,12 @@ BOOL Blocklist_Build(const Settings *settings, RuleSet *blocked, RuleSet *allowe
             _snwprintf_s(result->message, 512, _TRUNCATE, L"Only HTTPS blocklist sources are supported.");
             WSACleanup(); return FALSE;
         }
+        size_t before = blocked->count + allowed->count + redirected->count;
         if (!DownloadSource(source, blocked, allowed, redirected, result->message, 512)) { WSACleanup(); return FALSE; }
+        if (before == blocked->count + allowed->count + redirected->count) {
+            _snwprintf_s(result->message,512,_TRUNCATE,L"%s contained no valid host rules. The hosts file was left unchanged.",source->name);
+            WSACleanup(); return FALSE;
+        }
         ++result->updatedSources;
     }
     ParseCustomText(settings->allowedText, TRUE, blocked, allowed);
@@ -334,6 +339,7 @@ BOOL Blocklist_Build(const Settings *settings, RuleSet *blocked, RuleSet *allowe
         WSACleanup(); return FALSE;
     }
     RuleSet_Sort(blocked); RuleSet_Sort(allowed); RuleSet_Sort(redirected);
+    if (g_ruleAddFailed) { _snwprintf_s(result->message,512,_TRUNCATE,L"The blocklists exceed available memory or the maximum rule limit."); WSACleanup(); return FALSE; }
     result->allowedCount = allowed->count;
     for (size_t i = 0; i < blocked->count; ++i) {
         if (!RuleSet_IsAllowed(allowed, blocked->items[i].domain) && !RuleSet_Contains(redirected, blocked->items[i].domain)) ++result->blockedCount;
