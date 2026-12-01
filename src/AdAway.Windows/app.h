@@ -65,6 +65,24 @@ typedef enum AppPage {
     PAGE_PREFERENCES = 3
 } AppPage;
 
+typedef enum HomeIcon {
+    HOME_ICON_BLOCKED,
+    HOME_ICON_ALLOWED,
+    HOME_ICON_REDIRECTED,
+    HOME_ICON_BOOKMARK,
+    HOME_ICON_SYNC,
+    HOME_ICON_DOWNLOAD,
+    HOME_ICON_LOG,
+    HOME_ICON_HELP,
+    HOME_ICON_FAVORITE,
+    HOME_ICON_GITHUB,
+    HOME_ICON_SETTINGS,
+    HOME_ICON_PLAYLIST_ADD,
+    HOME_ICON_MENU,
+    HOME_ICON_PAUSE,
+    HOME_ICON_COUNT
+} HomeIcon;
+
 typedef struct AppState {
     HWND window;
     HWND sourceList;
@@ -74,6 +92,7 @@ typedef struct AppState {
     HWND blockEdit;
     HFONT font;
     HICON logo;
+    HICON homeIcons[HOME_ICON_COUNT];
     HBRUSH editBrush;
     Settings settings;
     AppPage page;
@@ -89,6 +108,10 @@ typedef struct AppState {
 } AppState;
 
 extern AppState g_app;
+extern UINT g_uiDpi;
+
+void UI_InitDpi(void);
+int UI_Scale(int logicalPixels);
 
 void Settings_Load(Settings *settings);
 void Settings_Save(Settings *settings);
