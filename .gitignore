@@ -1,12 +1,7 @@
-# Android specific
-local.properties
+bin/
+obj/
+publish/
+*.user
+*.suo
 
-# Gradle
-.cxx
-.externalNativeBuild
-.gradle
-build
-
-# IntelliJ IDEA
-.idea
-*.iml
+*.zip
