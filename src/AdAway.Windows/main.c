@@ -20,7 +20,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
     wc.hIcon = g_app.logo ? g_app.logo : LoadIconW(NULL, IDI_APPLICATION);
     wc.hbrBackground = CreateSolidBrush(RGB(18,18,18));
     if (!RegisterClassExW(&wc)) return 1;
-    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, APP_TITLE, WS_OVERLAPPEDWINDOW,
+    DWORD windowStyle = WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX & ~WS_THICKFRAME;
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, APP_TITLE, windowStyle,
         CW_USEDEFAULT, CW_USEDEFAULT, 560, 1080, NULL, NULL, instance, NULL);
     if (!hwnd) return 1;
     g_app.window = hwnd;
