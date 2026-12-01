@@ -17,4 +17,7 @@ add_executable(AdAwayWindows WIN32
 target_compile_definitions(AdAwayWindows PRIVATE UNICODE _UNICODE _WIN32_WINNT=0x0601)
 target_compile_options(AdAwayWindows PRIVATE /W4 /utf-8)
 target_link_libraries(AdAwayWindows PRIVATE wininet shell32 shlwapi comctl32 ws2_32)
+if(MSVC)
+    target_link_options(AdAwayWindows PRIVATE "/MANIFEST:EMBED" "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/app.manifest")
+endif()
 set_target_properties(AdAwayWindows PROPERTIES OUTPUT_NAME "AdAway-Windows")

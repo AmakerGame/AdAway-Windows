@@ -1,3 +1,2 @@
 #include "resource.h"
 IDI_ADAWAY ICON "Assets\\AdAway.ico"
-IDR_MANIFEST 24 "app.manifest"
