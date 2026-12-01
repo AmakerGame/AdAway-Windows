@@ -1,4 +1,4 @@
-name: Windows build
+name: Windows portable builds
 
 on:
   push:
@@ -13,30 +13,43 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: Win32
+            label: win-x86
+          - arch: x64
+            label: win-x64
     steps:
       - name: Check out source
         uses: actions/checkout@v4
-
-      - name: Install .NET SDK
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-
-      - name: Publish self-contained Windows app
-        run: dotnet publish src/AdAway.Windows/AdAway.Windows.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish
-
-      - name: Package application
-        run: Compress-Archive -Path publish/* -DestinationPath AdAway-Windows-win-x64.zip -Force
-
-      - name: Upload build artifact
+      - name: Configure native C application
+        run: cmake -S src/AdAway.Windows -B build -A ${{ matrix.arch }}
+      - name: Build portable executable
+        run: cmake --build build --config Release
+      - name: Package portable executable
+        shell: pwsh
+        run: Compress-Archive -Path build/Release/AdAway-Windows.exe -DestinationPath AdAway-Windows-${{ matrix.label }}.zip -Force
+      - name: Upload portable build
         uses: actions/upload-artifact@v4
         with:
-          name: AdAway-Windows-win-x64
-          path: AdAway-Windows-win-x64.zip
+          name: AdAway-Windows-${{ matrix.label }}
+          path: AdAway-Windows-${{ matrix.label }}.zip
           if-no-files-found: error
 
-      - name: Publish GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - name: Download portable builds
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: AdAway-Windows-win-*
+          merge-multiple: true
+      - name: Create release with both architectures
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$env:GITHUB_REF_NAME" AdAway-Windows-win-x64.zip --generate-notes
+        run: gh release create "$env:GITHUB_REF_NAME" (Get-ChildItem artifacts/*.zip | ForEach-Object FullName) --generate-notes

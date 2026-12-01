@@ -1,0 +1,139 @@
+#include "app.h"
+#include <shlobj.h>
+#include <wchar.h>
+#include <stdlib.h>
+
+static void SetPath(wchar_t *out, size_t cch, const wchar_t *base, const wchar_t *leaf)
+{
+    _snwprintf_s(out, cch, _TRUNCATE, L"%s\\%s", base, leaf);
+}
+
+static void AddDefaultSource(Settings *s, const wchar_t *name, const wchar_t *url)
+{
+    if (s->sourceCount >= MAX_SOURCES) return;
+    HostSource *source = &s->sources[s->sourceCount++];
+    wcsncpy_s(source->name, MAX_SOURCE_NAME, name, _TRUNCATE);
+    wcsncpy_s(source->url, MAX_SOURCE_URL, url, _TRUNCATE);
+    source->enabled = TRUE;
+}
+
+static BOOL ReadUtf8Text(const wchar_t *path, wchar_t *text, size_t cchText)
+{
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return FALSE;
+    LARGE_INTEGER size;
+    if (!GetFileSizeEx(file, &size) || size.QuadPart < 0 || size.QuadPart > 1024 * 1024) {
+        CloseHandle(file);
+        return FALSE;
+    }
+    DWORD bytes = (DWORD)size.QuadPart;
+    char *buffer = (char *)malloc((size_t)bytes + 1);
+    if (!buffer) { CloseHandle(file); return FALSE; }
+    DWORD read = 0;
+    BOOL ok = ReadFile(file, buffer, bytes, &read, NULL);
+    CloseHandle(file);
+    if (!ok) { free(buffer); return FALSE; }
+    buffer[read] = '\0';
+    char *start = buffer;
+    if (read >= 3 && (unsigned char)buffer[0] == 0xEF && (unsigned char)buffer[1] == 0xBB && (unsigned char)buffer[2] == 0xBF) start += 3;
+    int chars = MultiByteToWideChar(CP_UTF8, 0, start, -1, text, (int)cchText);
+    if (chars == 0) chars = MultiByteToWideChar(CP_ACP, 0, start, -1, text, (int)cchText);
+    free(buffer);
+    return chars > 0;
+}
+
+static void WriteUtf8Text(const wchar_t *path, const wchar_t *text)
+{
+    int chars = (int)wcsnlen_s(text, MAX_RULE_TEXT);
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, text, chars, NULL, 0, NULL, NULL);
+    if (bytes < 0) return;
+    char *buffer = (char *)malloc((size_t)bytes + 3);
+    if (!buffer) return;
+    buffer[0] = (char)0xEF; buffer[1] = (char)0xBB; buffer[2] = (char)0xBF;
+    if (bytes > 0) WideCharToMultiByte(CP_UTF8, 0, text, chars, buffer + 3, bytes, NULL, NULL);
+    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file != INVALID_HANDLE_VALUE) {
+        DWORD written;
+        WriteFile(file, buffer, (DWORD)bytes + 3, &written, NULL);
+        FlushFileBuffers(file);
+        CloseHandle(file);
+    }
+    free(buffer);
+}
+
+void Settings_Load(Settings *settings)
+{
+    ZeroMemory(settings, sizeof(*settings));
+    if (FAILED(SHGetFolderPathW(NULL, CSIDL_APPDATA | CSIDL_FLAG_CREATE, NULL, SHGFP_TYPE_CURRENT, settings->appData))) {
+        GetTempPathW(MAX_PATH, settings->appData);
+    }
+    wchar_t appFolder[MAX_PATH];
+    SetPath(appFolder, MAX_PATH, settings->appData, L"AdAway-Windows");
+    CreateDirectoryW(appFolder, NULL);
+    wcsncpy_s(settings->appData, MAX_PATH, appFolder, _TRUNCATE);
+    SetPath(settings->settingsPath, MAX_PATH, appFolder, L"settings.ini");
+    SetPath(settings->allowPath, MAX_PATH, appFolder, L"allowed.txt");
+    SetPath(settings->blockPath, MAX_PATH, appFolder, L"blocked.txt");
+    SetPath(settings->backupPath, MAX_PATH, appFolder, L"hosts.original.bak");
+
+    BOOL initialized = GetPrivateProfileIntW(L"Application", L"Initialized", 0, settings->settingsPath) != 0;
+    if (!initialized) {
+        AddDefaultSource(settings, L"AdAway hosts", L"https://adaway.org/hosts.txt");
+        AddDefaultSource(settings, L"StevenBlack hosts", L"https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts");
+        AddDefaultSource(settings, L"Peter Lowe ad servers", L"https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext");
+        Settings_Save(settings);
+    } else {
+        int count = GetPrivateProfileIntW(L"Sources", L"Count", 0, settings->settingsPath);
+        settings->sourceCount = count < 0 ? 0 : (count > MAX_SOURCES ? MAX_SOURCES : count);
+        for (int i = 0; i < settings->sourceCount; ++i) {
+            wchar_t key[64];
+            _snwprintf_s(key, 64, _TRUNCATE, L"Source%dName", i);
+            GetPrivateProfileStringW(L"Sources", key, L"Hosts source", settings->sources[i].name, MAX_SOURCE_NAME, settings->settingsPath);
+            _snwprintf_s(key, 64, _TRUNCATE, L"Source%dUrl", i);
+            GetPrivateProfileStringW(L"Sources", key, L"", settings->sources[i].url, MAX_SOURCE_URL, settings->settingsPath);
+            _snwprintf_s(key, 64, _TRUNCATE, L"Source%dEnabled", i);
+            settings->sources[i].enabled = GetPrivateProfileIntW(L"Sources", key, 1, settings->settingsPath) != 0;
+            _snwprintf_s(key, 64, _TRUNCATE, L"Source%dAllow", i);
+            settings->sources[i].allowList = GetPrivateProfileIntW(L"Sources", key, 0, settings->settingsPath) != 0;
+            _snwprintf_s(key, 64, _TRUNCATE, L"Source%dRedirect", i);
+            settings->sources[i].redirectList = GetPrivateProfileIntW(L"Sources", key, 0, settings->settingsPath) != 0;
+        }
+    }
+    Settings_LoadRuleFiles(settings);
+}
+
+void Settings_Save(Settings *settings)
+{
+    wchar_t number[32], key[64], value[32];
+    WritePrivateProfileStringW(L"Application", L"Initialized", L"1", settings->settingsPath);
+    _snwprintf_s(number, 32, _TRUNCATE, L"%d", settings->sourceCount);
+    WritePrivateProfileStringW(L"Sources", L"Count", number, settings->settingsPath);
+    for (int i = 0; i < settings->sourceCount; ++i) {
+        HostSource *source = &settings->sources[i];
+        _snwprintf_s(key, 64, _TRUNCATE, L"Source%dName", i);
+        WritePrivateProfileStringW(L"Sources", key, source->name, settings->settingsPath);
+        _snwprintf_s(key, 64, _TRUNCATE, L"Source%dUrl", i);
+        WritePrivateProfileStringW(L"Sources", key, source->url, settings->settingsPath);
+        _snwprintf_s(key, 64, _TRUNCATE, L"Source%dEnabled", i);
+        WritePrivateProfileStringW(L"Sources", key, source->enabled ? L"1" : L"0", settings->settingsPath);
+        _snwprintf_s(key, 64, _TRUNCATE, L"Source%dAllow", i);
+        WritePrivateProfileStringW(L"Sources", key, source->allowList ? L"1" : L"0", settings->settingsPath);
+        _snwprintf_s(key, 64, _TRUNCATE, L"Source%dRedirect", i);
+        WritePrivateProfileStringW(L"Sources", key, source->redirectList ? L"1" : L"0", settings->settingsPath);
+    }
+    (void)value;
+}
+
+void Settings_SaveRuleFiles(Settings *settings)
+{
+    WriteUtf8Text(settings->allowPath, settings->allowedText);
+    WriteUtf8Text(settings->blockPath, settings->blockedText);
+}
+
+void Settings_LoadRuleFiles(Settings *settings)
+{
+    settings->allowedText[0] = L'\0';
+    settings->blockedText[0] = L'\0';
+    ReadUtf8Text(settings->allowPath, settings->allowedText, MAX_RULE_TEXT);
+    ReadUtf8Text(settings->blockPath, settings->blockedText, MAX_RULE_TEXT);
+}

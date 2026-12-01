@@ -1,0 +1,343 @@
+#include "app.h"
+#include <wininet.h>
+#include <ws2tcpip.h>
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define SOURCE_LIMIT (32u * 1024u * 1024u)
+#define LINE_LIMIT 8192
+static BOOL g_ruleAddFailed = FALSE;
+
+static uint64_t HashText(const char *text)
+{
+    uint64_t hash = 1469598103934665603ULL;
+    for (const unsigned char *p = (const unsigned char *)text; *p; ++p) {
+        hash ^= (uint64_t)tolower(*p);
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+static BOOL NormalizeDomain(const char *input, char *output, size_t cchOutput, BOOL allowWildcard, BOOL *wildcard)
+{
+    if (wildcard) *wildcard = FALSE;
+    while (*input == ' ' || *input == '\t') ++input;
+    size_t length = strlen(input);
+    while (length && (input[length - 1] == ' ' || input[length - 1] == '\t' || input[length - 1] == '\r' || input[length - 1] == '\n')) --length;
+    if (!length || length >= cchOutput || length > 253) return FALSE;
+    if (allowWildcard && length > 2 && input[0] == '*' && input[1] == '.') {
+        input += 2;
+        length -= 2;
+        if (wildcard) *wildcard = TRUE;
+    }
+    while (length && input[length - 1] == '.') --length;
+    if (!length || length > 253 || length >= cchOutput) return FALSE;
+    size_t labelLength = 0;
+    for (size_t i = 0; i < length; ++i) {
+        unsigned char c = (unsigned char)input[i];
+        if (c >= 128) return FALSE;
+        if (c == '.') {
+            if (!labelLength || labelLength > 63 || output[i - 1] == '-') return FALSE;
+            labelLength = 0;
+            output[i] = '.';
+            continue;
+        }
+        c = (unsigned char)tolower(c);
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return FALSE;
+        if (!labelLength && c == '-') return FALSE;
+        output[i] = (char)c;
+        ++labelLength;
+    }
+    if (!labelLength || labelLength > 63 || output[length - 1] == '-') return FALSE;
+    output[length] = '\0';
+    if (!strchr(output, '.') || _stricmp(output, "localhost") == 0) return FALSE;
+    return TRUE;
+}
+
+static BOOL Rehash(RuleSet *set, size_t slotCount)
+{
+    size_t *slots = (size_t *)calloc(slotCount, sizeof(size_t));
+    if (!slots) return FALSE;
+    for (size_t i = 0; i < set->count; ++i) {
+        size_t slot = (size_t)(HashText(set->items[i].domain) & (slotCount - 1));
+        while (slots[slot]) slot = (slot + 1) & (slotCount - 1);
+        slots[slot] = i + 1;
+    }
+    free(set->slots);
+    set->slots = slots;
+    set->slotCount = slotCount;
+    return TRUE;
+}
+
+void RuleSet_Init(RuleSet *set)
+{
+    ZeroMemory(set, sizeof(*set));
+}
+
+void RuleSet_Free(RuleSet *set)
+{
+    for (size_t i = 0; i < set->count; ++i) free(set->items[i].domain);
+    free(set->items);
+    free(set->slots);
+    ZeroMemory(set, sizeof(*set));
+}
+
+static size_t FindSlot(const RuleSet *set, const char *domain, BOOL *found)
+{
+    size_t slot = (size_t)(HashText(domain) & (set->slotCount - 1));
+    while (set->slots[slot]) {
+        size_t index = set->slots[slot] - 1;
+        if (_stricmp(set->items[index].domain, domain) == 0) {
+            *found = TRUE;
+            return slot;
+        }
+        slot = (slot + 1) & (set->slotCount - 1);
+    }
+    *found = FALSE;
+    return slot;
+}
+
+BOOL RuleSet_Add(RuleSet *set, const char *input, const char *target, BOOL allowWildcard)
+{
+    char domain[DOMAIN_CAP];
+    BOOL wildcard = FALSE;
+    if (!NormalizeDomain(input, domain, sizeof(domain), allowWildcard, &wildcard)) return TRUE;
+    if (!set->slotCount && !Rehash(set, 1024)) { g_ruleAddFailed=TRUE; return FALSE; }
+    if ((set->count + 1) * 10 >= set->slotCount * 7 && !Rehash(set, set->slotCount * 2)) { g_ruleAddFailed=TRUE; return FALSE; }
+    BOOL found;
+    size_t slot = FindSlot(set, domain, &found);
+    if (found) {
+        Rule *entry = &set->items[set->slots[slot] - 1];
+        if (wildcard) entry->wildcard = TRUE;
+        if (target && *target) strncpy_s(entry->target, IP_CAP, target, _TRUNCATE);
+        return TRUE;
+    }
+    if (set->count >= MAX_RULES) { g_ruleAddFailed=TRUE; return FALSE; }
+    if (set->count == set->capacity) {
+        size_t capacity = set->capacity ? set->capacity * 2 : 1024;
+        if (capacity > MAX_RULES) capacity = MAX_RULES;
+        Rule *items = (Rule *)realloc(set->items, capacity * sizeof(Rule));
+        if (!items) { g_ruleAddFailed=TRUE; return FALSE; }
+        set->items = items;
+        set->capacity = capacity;
+    }
+    char *copy = _strdup(domain);
+    if (!copy) { g_ruleAddFailed=TRUE; return FALSE; }
+    Rule *item = &set->items[set->count];
+    item->domain = copy;
+    item->target[0] = '\0';
+    item->wildcard = wildcard;
+    if (target && *target) strncpy_s(item->target, IP_CAP, target, _TRUNCATE);
+    set->slots[slot] = ++set->count;
+    return TRUE;
+}
+
+BOOL RuleSet_Contains(const RuleSet *set, const char *input)
+{
+    if (!set->slotCount) return FALSE;
+    char domain[DOMAIN_CAP];
+    if (!NormalizeDomain(input, domain, sizeof(domain), TRUE, NULL)) return FALSE;
+    BOOL found;
+    FindSlot(set, domain, &found);
+    return found;
+}
+
+BOOL RuleSet_IsAllowed(const RuleSet *set, const char *input)
+{
+    if (RuleSet_Contains(set, input)) return TRUE;
+    for (size_t i = 0; i < set->count; ++i) {
+        const Rule *rule = &set->items[i];
+        size_t domainLength = strlen(input);
+        size_t suffixLength = strlen(rule->domain);
+        if (!rule->wildcard || domainLength <= suffixLength) continue;
+        if (input[domainLength - suffixLength - 1] == '.' && _stricmp(input + domainLength - suffixLength, rule->domain) == 0) return TRUE;
+    }
+    return FALSE;
+}
+
+static int CompareRule(const void *left, const void *right)
+{
+    const Rule *a = (const Rule *)left;
+    const Rule *b = (const Rule *)right;
+    return _stricmp(a->domain, b->domain);
+}
+
+void RuleSet_Sort(RuleSet *set)
+{
+    if (set->count > 1) {
+        qsort(set->items, set->count, sizeof(Rule), CompareRule);
+        Rehash(set, set->slotCount);
+    }
+}
+
+static char *Trim(char *text)
+{
+    while (*text == ' ' || *text == '\t') ++text;
+    size_t length = strlen(text);
+    while (length && (text[length - 1] == ' ' || text[length - 1] == '\t' || text[length - 1] == '\r' || text[length - 1] == '\n')) text[--length] = '\0';
+    return text;
+}
+
+static BOOL IsIpAddress(const char *text)
+{
+    IN_ADDR ipv4;
+    IN6_ADDR ipv6;
+    return InetPtonA(AF_INET, text, &ipv4) == 1 || InetPtonA(AF_INET6, text, &ipv6) == 1;
+}
+
+static BOOL IsLocalBlockIp(const char *text)
+{
+    return _stricmp(text, "0.0.0.0") == 0 || _stricmp(text, "127.0.0.1") == 0 || _stricmp(text, "::1") == 0 || _stricmp(text, "::") == 0;
+}
+
+static void ParseSourceLine(const char *line, const HostSource *source, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected)
+{
+    char buffer[LINE_LIMIT];
+    strncpy_s(buffer, sizeof(buffer), line, _TRUNCATE);
+    char *comment = strchr(buffer, '#');
+    if (comment) *comment = '\0';
+    char *text = Trim(buffer);
+    if (!*text || *text == '!' || *text == '[') return;
+    char *tokens[128];
+    size_t count = 0;
+    char *context = NULL;
+    for (char *token = strtok_s(text, " \t", &context); token && count < 128; token = strtok_s(NULL, " \t", &context)) tokens[count++] = token;
+    if (!count) return;
+    if (source->allowList) {
+        const char *host = count > 1 && IsIpAddress(tokens[0]) ? tokens[1] : tokens[0];
+        RuleSet_Add(allowed, host, NULL, TRUE);
+        return;
+    }
+    if (count > 1 && IsIpAddress(tokens[0])) {
+        const char *ip = tokens[0];
+        if (IsLocalBlockIp(ip)) {
+            for (size_t i = 1; i < count; ++i) RuleSet_Add(blocked, tokens[i], NULL, FALSE);
+        } else if (source->redirectList) {
+            for (size_t i = 1; i < count; ++i) RuleSet_Add(redirected, tokens[i], ip, FALSE);
+        }
+        return;
+    }
+    for (size_t i = 0; i < count; ++i) RuleSet_Add(blocked, tokens[i], NULL, FALSE);
+}
+
+static BOOL DownloadSource(const HostSource *source, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected, wchar_t *error, size_t cchError)
+{
+    HINTERNET session = InternetOpenW(L"AdAway for Windows", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
+    if (!session) { _snwprintf_s(error, cchError, _TRUNCATE, L"Cannot initialize Windows internet services."); return FALSE; }
+    DWORD timeout = 20000;
+    InternetSetOptionW(session, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout, sizeof(timeout));
+    InternetSetOptionW(session, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
+    InternetSetOptionW(session, INTERNET_OPTION_SEND_TIMEOUT, &timeout, sizeof(timeout));
+    HINTERNET request = InternetOpenUrlW(session, source->url, L"Accept: text/plain,*/*\r\n", (DWORD)-1L,
+        INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_KEEP_CONNECTION | INTERNET_FLAG_SECURE, 0);
+    if (!request) {
+        _snwprintf_s(error, cchError, _TRUNCATE, L"Could not download %s. Check the connection or source URL.", source->name);
+        InternetCloseHandle(session);
+        return FALSE;
+    }
+    DWORD status = 0, statusSize = sizeof(status);
+    if (HttpQueryInfoW(request, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status, &statusSize, NULL) && status >= 400) {
+        _snwprintf_s(error, cchError, _TRUNCATE, L"%s returned HTTP %lu.", source->name, status);
+        InternetCloseHandle(request); InternetCloseHandle(session); return FALSE;
+    }
+    DWORD contentLength = 0, lengthSize = sizeof(contentLength);
+    if (HttpQueryInfoW(request, HTTP_QUERY_CONTENT_LENGTH | HTTP_QUERY_FLAG_NUMBER, &contentLength, &lengthSize, NULL) && contentLength > SOURCE_LIMIT) {
+        _snwprintf_s(error, cchError, _TRUNCATE, L"%s is larger than 32 MB.", source->name);
+        InternetCloseHandle(request); InternetCloseHandle(session); return FALSE;
+    }
+
+    char chunk[16384], line[LINE_LIMIT];
+    size_t total = 0, lineLength = 0;
+    BOOL overlong = FALSE, ok = TRUE, firstLine = TRUE;
+    DWORD bytesRead = 0;
+    for (;;) {
+        if (!InternetReadFile(request, chunk, sizeof(chunk), &bytesRead)) { ok = FALSE; break; }
+        if (!bytesRead) break;
+        total += bytesRead;
+        if (total > SOURCE_LIMIT) { ok = FALSE; break; }
+        for (DWORD i = 0; i < bytesRead; ++i) {
+            char c = chunk[i];
+            if (c == '\n') {
+                if (!overlong) {
+                    line[lineLength] = '\0';
+                    if (firstLine && lineLength >= 3 && (unsigned char)line[0] == 0xEF && (unsigned char)line[1] == 0xBB && (unsigned char)line[2] == 0xBF) { memmove(line, line + 3, lineLength - 2); lineLength -= 3; }
+                    ParseSourceLine(line, source, blocked, allowed, redirected);
+                }
+                firstLine = FALSE;
+                lineLength = 0; overlong = FALSE;
+            } else if (!overlong) {
+                if (lineLength + 1 >= sizeof(line)) overlong = TRUE;
+                else line[lineLength++] = c;
+            }
+        }
+    }
+    if (ok && lineLength && !overlong) { line[lineLength] = '\0'; ParseSourceLine(line, source, blocked, allowed, redirected); }
+    if (!ok) _snwprintf_s(error, cchError, _TRUNCATE, total > SOURCE_LIMIT ? L"%s exceeded the 32 MB source limit." : L"Could not read %s completely.", source->name);
+    InternetCloseHandle(request);
+    InternetCloseHandle(session);
+    return ok;
+}
+
+static void ParseCustomText(const wchar_t *text, BOOL allowList, RuleSet *blocked, RuleSet *allowed)
+{
+    char line[LINE_LIMIT];
+    size_t used = 0;
+    for (const wchar_t *p = text; ; ++p) {
+        if (*p == L'\0' || *p == L'\n') {
+            line[used] = '\0';
+            if (used) {
+                char *comment = strchr(line, '#'); if (comment) *comment = '\0';
+                char *value = Trim(line);
+                if (*value) {
+                    if (allowList) RuleSet_Add(allowed, value, NULL, TRUE);
+                    else {
+                        HostSource custom = {0};
+                        ParseSourceLine(value, &custom, blocked, allowed, &(RuleSet){0});
+                    }
+                }
+            }
+            used = 0;
+            if (*p == L'\0') break;
+        } else if (*p != L'\r' && used + 1 < sizeof(line)) {
+            char utf8[5] = {0};
+            WideCharToMultiByte(CP_UTF8, 0, p, 1, utf8, sizeof(utf8), NULL, NULL);
+            size_t amount = strlen(utf8);
+            if (used + amount < sizeof(line)) { memcpy(line + used, utf8, amount); used += amount; }
+        }
+    }
+}
+
+BOOL Blocklist_Build(const Settings *settings, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected, ApplyResult *result)
+{
+    g_ruleAddFailed = FALSE;
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) { _snwprintf_s(result->message,512,_TRUNCATE,L"Windows networking could not be initialized."); return FALSE; }
+    int enabled = 0;
+    for (int i = 0; i < settings->sourceCount; ++i) {
+        const HostSource *source = &settings->sources[i];
+        if (!source->enabled) continue;
+        ++enabled;
+        if (_wcsnicmp(source->url, L"https://", 8) != 0) {
+            _snwprintf_s(result->message, 512, _TRUNCATE, L"Only HTTPS blocklist sources are supported.");
+            WSACleanup(); return FALSE;
+        }
+        if (!DownloadSource(source, blocked, allowed, redirected, result->message, 512)) { WSACleanup(); return FALSE; }
+        ++result->updatedSources;
+    }
+    ParseCustomText(settings->allowedText, TRUE, blocked, allowed);
+    ParseCustomText(settings->blockedText, FALSE, blocked, allowed);
+    if (g_ruleAddFailed) { _snwprintf_s(result->message,512,_TRUNCATE,L"The blocklists exceed available memory or the maximum rule limit."); WSACleanup(); return FALSE; }
+    if (!enabled && !blocked->count && !redirected->count) {
+        _snwprintf_s(result->message, 512, _TRUNCATE, L"Enable a hosts source or add custom blocked domains first.");
+        WSACleanup(); return FALSE;
+    }
+    RuleSet_Sort(blocked); RuleSet_Sort(allowed); RuleSet_Sort(redirected);
+    result->allowedCount = allowed->count;
+    for (size_t i = 0; i < blocked->count; ++i) {
+        if (!RuleSet_IsAllowed(allowed, blocked->items[i].domain) && !RuleSet_Contains(redirected, blocked->items[i].domain)) ++result->blockedCount;
+    }
+    for (size_t i = 0; i < redirected->count; ++i) if (!RuleSet_IsAllowed(allowed, redirected->items[i].domain)) ++result->redirectedCount;
+    WSACleanup();
+    return TRUE;
+}
