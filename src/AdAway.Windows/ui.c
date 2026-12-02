@@ -865,6 +865,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
    }
    if(id==ID_SOURCE_LOCATION_TYPE&&g_app.selectedSource>=0&&g_app.selectedSource<g_app.settings.sourceCount){
     SaveEdits();HostSource*s=&g_app.settings.sources[g_app.selectedSource];s->localFile=!s->localFile;
+    wcsncpy_s(s->url,MAX_SOURCE_URL,s->localFile?L"":L"https://",_TRUNCATE);
     g_app.configurationDirty=TRUE;g_app.settings.configurationDirty=TRUE;Settings_Save(&g_app.settings);
     ClearControls(hwnd);Layout(hwnd);InvalidateRect(hwnd,NULL,TRUE);return 0;
    }
