@@ -54,6 +54,9 @@
 #define ID_UPDATE_ON_START 1047
 #define ID_SOURCE_LOCATION_TYPE 1048
 #define ID_SOURCE_BROWSE 1049
+#define ID_RULE_SOURCE_TOGGLE 1050
+#define ID_RULE_SOURCE_PREVIOUS 1051
+#define ID_RULE_SOURCE_NEXT 1052
 #define WM_APP_STARTUP_CHECK (WM_APP + 2)
 #define MAX_VISIBLE_RULES 32768
 
@@ -80,6 +83,9 @@ typedef struct Settings {
     wchar_t allowPath[MAX_PATH];
     wchar_t blockPath[MAX_PATH];
     wchar_t redirectPath[MAX_PATH];
+    wchar_t sourceBlockedPath[MAX_PATH];
+    wchar_t sourceAllowedPath[MAX_PATH];
+    wchar_t sourceRedirectedPath[MAX_PATH];
     wchar_t backupPath[MAX_PATH];
     AdBlockMethod method;
     BOOL configurationDirty;
@@ -178,6 +184,11 @@ typedef struct AppState {
     int selectedSource;
     int selectedRuleType;
     int helpTab;
+    int sourceRulePage;
+    int sourceRulePageCount;
+    BOOL includeSourceRules;
+    BOOL selectedSourceRule;
+    BOOL sourceRulesAvailable;
 } AppState;
 
 extern AppState g_app;
@@ -200,8 +211,10 @@ BOOL RuleSet_Add(RuleSet *set, const char *domain, const char *target, BOOL allo
 BOOL RuleSet_Contains(const RuleSet *set, const char *domain);
 BOOL RuleSet_IsAllowed(const RuleSet *set, const char *domain);
 void RuleSet_Sort(RuleSet *set);
-BOOL Blocklist_Build(const Settings *settings, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected, ApplyResult *result);
+BOOL Blocklist_Build(const Settings *settings, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected,
+    RuleSet *sourceBlocked, RuleSet *sourceAllowed, RuleSet *sourceRedirected, ApplyResult *result);
 BOOL Blocklist_CheckSources(const Settings *settings, ApplyResult *result);
+BOOL Blocklist_SaveSourceRules(const Settings *settings, const RuleSet *blocked, const RuleSet *allowed, const RuleSet *redirected);
 
 BOOL Hosts_IsActive(const wchar_t *hostsPath);
 BOOL Hosts_Apply(const Settings *settings, const RuleSet *blocked, const RuleSet *allowed, const RuleSet *redirected);

@@ -33,6 +33,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
     g_app.allowedCount = g_app.settings.savedAllowedCount;
     g_app.redirectedCount = g_app.settings.savedRedirectedCount;
     g_app.configurationDirty = g_app.settings.configurationDirty;
+    g_app.includeSourceRules = TRUE;
+    g_app.sourceRulesAvailable = GetFileAttributesW(g_app.settings.sourceBlockedPath) != INVALID_FILE_ATTRIBUTES &&
+        GetFileAttributesW(g_app.settings.sourceAllowedPath) != INVALID_FILE_ATTRIBUTES &&
+        GetFileAttributesW(g_app.settings.sourceRedirectedPath) != INVALID_FILE_ATTRIBUTES;
     (void)commandLine;
     wchar_t hostsPath[MAX_PATH];
     if (Hosts_GetPath(hostsPath, MAX_PATH)) g_app.protectionOn = Hosts_IsActive(hostsPath);

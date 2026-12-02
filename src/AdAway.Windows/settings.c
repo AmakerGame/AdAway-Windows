@@ -81,6 +81,9 @@ static void Settings_LoadInternal(Settings *settings, const wchar_t *folder)
     SetPath(settings->allowPath, MAX_PATH, appFolder, L"allowed.txt");
     SetPath(settings->blockPath, MAX_PATH, appFolder, L"blocked.txt");
     SetPath(settings->redirectPath, MAX_PATH, appFolder, L"redirected.txt");
+    SetPath(settings->sourceBlockedPath, MAX_PATH, appFolder, L"sources-blocked.txt");
+    SetPath(settings->sourceAllowedPath, MAX_PATH, appFolder, L"sources-allowed.txt");
+    SetPath(settings->sourceRedirectedPath, MAX_PATH, appFolder, L"sources-redirected.txt");
     SetPath(settings->backupPath, MAX_PATH, appFolder, L"hosts.original.bak");
 
     BOOL initialized = GetPrivateProfileIntW(L"Application", L"Initialized", 0, settings->settingsPath) != 0;

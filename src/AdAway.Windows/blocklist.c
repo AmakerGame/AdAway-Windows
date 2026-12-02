@@ -406,6 +406,56 @@ BOOL Blocklist_CheckSources(const Settings *settings, ApplyResult *result)
     return TRUE;
 }
 
+static BOOL CopyRuleSet(const RuleSet *source, RuleSet *copy)
+{
+    for (size_t i = 0; i < source->count; ++i) {
+        const Rule *rule = &source->items[i];
+        char domain[DOMAIN_CAP + 3];
+        if (rule->wildcard) _snprintf_s(domain, sizeof(domain), _TRUNCATE, "*.%s", rule->domain);
+        else strncpy_s(domain, sizeof(domain), rule->domain, _TRUNCATE);
+        if (!RuleSet_Add(copy, domain, rule->target[0] ? rule->target : NULL, TRUE)) return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOL WriteRuleCache(const wchar_t *path, const RuleSet *set, BOOL redirected)
+{
+    wchar_t temp[MAX_PATH];
+    if (_snwprintf_s(temp, MAX_PATH, _TRUNCATE, L"%s.tmp", path) < 0) return FALSE;
+    HANDLE file = CreateFileW(temp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return FALSE;
+    BOOL ok = TRUE;
+    for (size_t i = 0; ok && i < set->count; ++i) {
+        const Rule *rule = &set->items[i];
+        char domain[DOMAIN_CAP + 3], line[DOMAIN_CAP + IP_CAP + 16];
+        if (rule->wildcard) _snprintf_s(domain, sizeof(domain), _TRUNCATE, "*.%s", rule->domain);
+        else strncpy_s(domain, sizeof(domain), rule->domain, _TRUNCATE);
+        if (redirected) _snprintf_s(line, sizeof(line), _TRUNCATE, "%s %s\r\n", rule->target, domain);
+        else _snprintf_s(line, sizeof(line), _TRUNCATE, "%s\r\n", domain);
+        DWORD length = (DWORD)strlen(line), written = 0;
+        ok = WriteFile(file, line, length, &written, NULL) && written == length;
+    }
+    if (ok) ok = FlushFileBuffers(file);
+    CloseHandle(file);
+    if (ok) ok = MoveFileExW(temp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    if (!ok) DeleteFileW(temp);
+    return ok;
+}
+
+BOOL Blocklist_SaveSourceRules(const Settings *settings, const RuleSet *blocked, const RuleSet *allowed, const RuleSet *redirected)
+{
+    BOOL okBlocked = WriteRuleCache(settings->sourceBlockedPath, blocked, FALSE);
+    BOOL okAllowed = WriteRuleCache(settings->sourceAllowedPath, allowed, FALSE);
+    BOOL okRedirected = WriteRuleCache(settings->sourceRedirectedPath, redirected, TRUE);
+    if (!okBlocked || !okAllowed || !okRedirected) {
+        DeleteFileW(settings->sourceBlockedPath);
+        DeleteFileW(settings->sourceAllowedPath);
+        DeleteFileW(settings->sourceRedirectedPath);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 static void ParseCustomText(const wchar_t *text, BOOL allowList, RuleSet *blocked, RuleSet *allowed)
 {
     char line[LINE_LIMIT];
@@ -468,7 +518,8 @@ static void ParseCustomRedirectText(const wchar_t *text, RuleSet *redirected)
     }
 }
 
-BOOL Blocklist_Build(const Settings *settings, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected, ApplyResult *result)
+BOOL Blocklist_Build(const Settings *settings, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected,
+    RuleSet *sourceBlocked, RuleSet *sourceAllowed, RuleSet *sourceRedirected, ApplyResult *result)
 {
     g_ruleAddFailed = FALSE;
     WSADATA wsa;
@@ -482,22 +533,22 @@ BOOL Blocklist_Build(const Settings *settings, RuleSet *blocked, RuleSet *allowe
             _snwprintf_s(result->message, 512, _TRUNCATE, L"Only HTTPS blocklist sources are supported.");
             WSACleanup(); return FALSE;
         }
-        size_t before = blocked->count + allowed->count + redirected->count;
         if (!DownloadSource(source, blocked, allowed, redirected, result->message, 512)) { WSACleanup(); return FALSE; }
-        if (before == blocked->count + allowed->count + redirected->count) {
-            _snwprintf_s(result->message,512,_TRUNCATE,L"%s contained no valid host rules. The hosts file was left unchanged.",source->name);
-            WSACleanup(); return FALSE;
-        }
         ++result->updatedSources;
+    }
+    if (!CopyRuleSet(blocked, sourceBlocked) || !CopyRuleSet(allowed, sourceAllowed) || !CopyRuleSet(redirected, sourceRedirected) || g_ruleAddFailed) {
+        _snwprintf_s(result->message,512,_TRUNCATE,L"Not enough memory to prepare the source lists.");
+        WSACleanup(); return FALSE;
     }
     ParseCustomText(settings->allowedText, TRUE, blocked, allowed);
     ParseCustomText(settings->blockedText, FALSE, blocked, allowed);
     ParseCustomRedirectText(settings->redirectedText, redirected);
     if (g_ruleAddFailed) { _snwprintf_s(result->message,512,_TRUNCATE,L"The blocklists exceed available memory or the maximum rule limit."); WSACleanup(); return FALSE; }
-    if (!enabled && !blocked->count && !redirected->count) {
-        _snwprintf_s(result->message, 512, _TRUNCATE, L"Enable a hosts source or add custom blocked domains first.");
+    if (!blocked->count && !redirected->count) {
+        _snwprintf_s(result->message, 512, _TRUNCATE, enabled ? L"No blocked or redirected host rules were found in the enabled sources or custom lists." : L"Enable a hosts source or add custom blocked domains first.");
         WSACleanup(); return FALSE;
     }
+    RuleSet_Sort(sourceBlocked); RuleSet_Sort(sourceAllowed); RuleSet_Sort(sourceRedirected);
     RuleSet_Sort(blocked); RuleSet_Sort(allowed); RuleSet_Sort(redirected);
     if (g_ruleAddFailed) { _snwprintf_s(result->message,512,_TRUNCATE,L"The blocklists exceed available memory or the maximum rule limit."); WSACleanup(); return FALSE; }
     result->allowedCount = allowed->count;

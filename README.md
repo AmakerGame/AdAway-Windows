@@ -19,7 +19,7 @@ Download the latest archives from the [Actions builds](https://github.com/Amaker
 - Downloads HTTPS host lists, including the official AdAway list.
 - Imports hosts lists from local files as well as HTTPS URLs.
 - Can check enabled HTTPS and local-file sources on startup, then separately download and apply their lists.
-- Manages blocked, allowed, and redirected hosts in separate searchable lists, including add, edit, enable/disable, delete, and copy actions.
+- Shows applied rules from host sources in paged searchable lists and keeps custom blocked, allowed, and redirected rules separately editable, including add, edit, enable/disable, delete, and copy actions.
 - Adds, edits, removes, enables, disables, and classifies host sources as URL or local file and as block, allow, or redirect lists.
 - Backs up and restores source settings and all three custom lists.
 - Saves the original hosts file before the first change.
@@ -29,7 +29,7 @@ Download the latest archives from the [Actions builds](https://github.com/Amaker
 
 ## Windows-specific limits
 
-This port uses the Windows hosts-file method. AdAway's Android VPN service and root APIs are not Windows features, so this build does not offer them as working protection methods. The hosts-file method does not record a per-request DNS history; the DNS page can open the current Windows resolver cache, which is not a request log. Source checking confirms that enabled HTTPS URLs respond; it does not compare remote list versions.
+This port uses the Windows hosts-file method. AdAway's Android VPN service and root APIs are not Windows features, so this build does not offer them as working protection methods. The hosts-file method does not record a per-request DNS history; the DNS page can open the current Windows resolver cache, which is not a request log. Source checking confirms that enabled HTTPS URLs respond and that local source files can be read; it does not compare remote list versions.
 
 ## Build
 

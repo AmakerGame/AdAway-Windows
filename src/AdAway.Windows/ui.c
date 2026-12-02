@@ -10,6 +10,7 @@
 #include <commdlg.h>
 
 #define WM_APP_DONE (WM_APP + 1)
+#define SOURCE_PAGE_SIZE 100
 static const COLORREF BG=RGB(17,17,17), CARD=RGB(66,66,66), BAR=RGB(43,43,43), RED=RGB(183,28,28), FG=RGB(245,245,245), MUTED=RGB(204,204,204), PALE=RGB(218,218,218);
 UINT g_uiDpi=96;
 int UI_Scale(int logicalPixels){return MulDiv(logicalPixels,(int)g_uiDpi,96);}
@@ -71,6 +72,10 @@ static void CenterText(HDC dc,int x,int y,int w,const wchar_t*s,int size,COLORRE
 static int g_ruleLineStart[MAX_VISIBLE_RULES];
 static int g_ruleLineEnd[MAX_VISIBLE_RULES];
 static int g_ruleVisibleMap[MAX_VISIBLE_RULES];
+static BOOL g_ruleVisibleFromSource[MAX_VISIBLE_RULES];
+static int g_ruleVisibleSourceMap[MAX_VISIBLE_RULES];
+static wchar_t g_sourceVisibleLines[SOURCE_PAGE_SIZE][512];
+static int g_sourceVisibleCount;
 static int g_ruleLineCount;
 static int g_ruleVisibleCount;
 
@@ -79,6 +84,12 @@ static wchar_t *CurrentRuleText(void)
  if(g_app.selectedRuleType==1)return g_app.settings.allowedText;
  if(g_app.selectedRuleType==2)return g_app.settings.redirectedText;
  return g_app.settings.blockedText;
+}
+static const wchar_t *CurrentSourceRulePath(void)
+{
+ if(g_app.selectedRuleType==1)return g_app.settings.sourceAllowedPath;
+ if(g_app.selectedRuleType==2)return g_app.settings.sourceRedirectedPath;
+ return g_app.settings.sourceBlockedPath;
 }
 static const wchar_t *SourceTypeName(const HostSource *source)
 {
@@ -121,10 +132,36 @@ static void RebuildRuleList(HWND hwnd)
 {
  (void)hwnd;
  if(!IsWindow(g_app.ruleList))return;
- SendMessageW(g_app.ruleList,LB_RESETCONTENT,0,0);g_ruleLineCount=0;g_ruleVisibleCount=0;
+ SendMessageW(g_app.ruleList,LB_RESETCONTENT,0,0);g_ruleLineCount=0;g_ruleVisibleCount=0;g_app.selectedSourceRule=FALSE;
+ g_sourceVisibleCount=0;
  wchar_t *text=CurrentRuleText();size_t length=wcsnlen_s(text,MAX_RULE_TEXT);int begin=0;
  wchar_t query[256]=L"";if(IsWindow(g_app.ruleSearch))GetWindowTextW(g_app.ruleSearch,query,256);TrimRule(query);
- while((size_t)begin<length&&g_ruleLineCount<MAX_VISIBLE_RULES){
+ if(g_app.includeSourceRules&&g_app.sourceRulesAvailable){
+  FILE *sourceFile=NULL;
+  if(_wfopen_s(&sourceFile,CurrentSourceRulePath(),L"rb")==0&&sourceFile){
+   char raw[2048];size_t matched=0;size_t pageStart=(size_t)g_app.sourceRulePage*SOURCE_PAGE_SIZE;
+   while(fgets(raw,sizeof(raw),sourceFile)){
+    size_t rawLength=strlen(raw);while(rawLength&&(raw[rawLength-1]=='\r'||raw[rawLength-1]=='\n'))raw[--rawLength]='\0';
+    if(!rawLength)continue;
+    wchar_t line[512];int chars=MultiByteToWideChar(CP_UTF8,0,raw,(int)rawLength,line,(int)_countof(line)-1);
+    if(chars<=0)continue;line[chars]=L'\0';TrimRule(line);
+    if(query[0]&&!StrStrIW(line,query))continue;
+    if(matched>=pageStart&&g_sourceVisibleCount<SOURCE_PAGE_SIZE&&g_ruleVisibleCount<MAX_VISIBLE_RULES){
+     int sourceIndex=g_sourceVisibleCount++;
+     wcsncpy_s(g_sourceVisibleLines[sourceIndex],_countof(g_sourceVisibleLines[sourceIndex]),line,_TRUNCATE);
+     wchar_t row[560];_snwprintf_s(row,_countof(row),_TRUNCATE,L"[source]  %s",line);
+     int visible=(int)SendMessageW(g_app.ruleList,LB_ADDSTRING,0,(LPARAM)row);
+     if(visible!=LB_ERR&&visible!=LB_ERRSPACE){g_ruleVisibleFromSource[g_ruleVisibleCount]=TRUE;g_ruleVisibleSourceMap[g_ruleVisibleCount]=sourceIndex;g_ruleVisibleMap[g_ruleVisibleCount++]=-1;}
+    }
+    matched++;
+   }
+   fclose(sourceFile);
+   g_app.sourceRulePageCount=(int)((matched+SOURCE_PAGE_SIZE-1)/SOURCE_PAGE_SIZE);
+   if(!g_app.sourceRulePageCount)g_app.sourceRulePageCount=1;
+   if(g_app.sourceRulePage>=g_app.sourceRulePageCount){g_app.sourceRulePage=g_app.sourceRulePageCount-1;RebuildRuleList(hwnd);return;}
+  }
+ }else g_app.sourceRulePageCount=1;
+ while((size_t)begin<length&&g_ruleLineCount<MAX_VISIBLE_RULES&&g_ruleVisibleCount<MAX_VISIBLE_RULES){
   int end=begin;while((size_t)end<length&&text[end]!=L'\n')end++;
   g_ruleLineStart[g_ruleLineCount]=begin;g_ruleLineEnd[g_ruleLineCount]=end;
   wchar_t line[512];size_t copy=(size_t)(end-begin);if(copy>=_countof(line))copy=_countof(line)-1;
@@ -134,7 +171,7 @@ static void RebuildRuleList(HWND hwnd)
   if(line[0]&&line[0]!=L'#'&&(!query[0]||StrStrIW(line,query))){
    wchar_t row[560];_snwprintf_s(row,_countof(row),_TRUNCATE,L"%s%s",disabled?L"○  ":L"●  ",line);
    int visible=(int)SendMessageW(g_app.ruleList,LB_ADDSTRING,0,(LPARAM)row);
-   if(visible!=LB_ERR&&visible!=LB_ERRSPACE)g_ruleVisibleMap[g_ruleVisibleCount++]=g_ruleLineCount;
+   if(visible!=LB_ERR&&visible!=LB_ERRSPACE){g_ruleVisibleFromSource[g_ruleVisibleCount]=FALSE;g_ruleVisibleMap[g_ruleVisibleCount++]=g_ruleLineCount;}
   }
   g_ruleLineCount++;begin=end+1;
  }
@@ -142,6 +179,11 @@ static void RebuildRuleList(HWND hwnd)
 static BOOL GetSelectedRuleLine(wchar_t *out,size_t cch,BOOL *disabled)
 {
  int visible=(int)SendMessageW(g_app.ruleList,LB_GETCURSEL,0,0);if(visible==LB_ERR||visible<0||visible>=g_ruleVisibleCount)return FALSE;
+ if(g_ruleVisibleFromSource[visible]){
+  int index=g_ruleVisibleSourceMap[visible];if(index<0||index>=g_sourceVisibleCount)return FALSE;
+  wcsncpy_s(out,cch,g_sourceVisibleLines[index],_TRUNCATE);*disabled=FALSE;g_app.selectedSourceRule=TRUE;return TRUE;
+ }
+ g_app.selectedSourceRule=FALSE;
  int lineIndex=g_ruleVisibleMap[visible];wchar_t *text=CurrentRuleText();int start=g_ruleLineStart[lineIndex],end=g_ruleLineEnd[lineIndex];
  size_t n=(size_t)(end-start);if(n>=cch)return FALSE;memcpy(out,text+start,n*sizeof(wchar_t));out[n]=L'\0';TrimRule(out);
  const wchar_t *prefix=DisabledRulePrefix();size_t prefixLength=wcslen(prefix);*disabled=_wcsnicmp(out,prefix,prefixLength)==0;
@@ -174,6 +216,7 @@ static void CopySelectedRule(HWND hwnd)
 }
 static void ReplaceSelectedRule(HWND hwnd,int action)
 {
+ if(g_app.selectedSourceRule&&action!=0){MessageBoxW(hwnd,L"Rules from downloaded sources are read-only here. Use Add rule to create a custom copy.",APP_TITLE,MB_ICONINFORMATION);return;}
  BOOL preserveDisabled=(action==1);
  wchar_t *text=CurrentRuleText();size_t length=wcsnlen_s(text,MAX_RULE_TEXT);
  int visible=(int)SendMessageW(g_app.ruleList,LB_GETCURSEL,0,0);int selectedLine=-1;
@@ -209,9 +252,9 @@ static void UpdatePageText(void)
  if(!IsWindow(g_app.pageText))return;
  if(g_app.page==PAGE_HELP){
   const wchar_t *content[]={
-   L"How AdAway works\r\n\r\nAdAway downloads host lists and combines them with your custom rules. When protection is applied, Windows maps blocked hostnames to 0.0.0.0 in its hosts file. Administrator approval is requested only when the protected file needs to change.\r\n\r\nBlocked rules stop a domain. Allowed rules take priority over matching block rules. Redirected rules map a domain to the IP address you choose.\r\n\r\nAdd sources that use HTTPS, then choose Download and apply on the home screen.",
-   L"Common problems\r\n\r\nA source could not be downloaded\r\nCheck that the URL starts with https:// and that the site is reachable. Use Check sources on the home screen to check enabled URLs.\r\n\r\nA site stopped working\r\nAdd the needed hostname to Allowed, then apply protection again.\r\n\r\nChanges do not appear right away\r\nAdAway flushes the Windows DNS cache after applying or restoring the hosts file. Restart the affected application if it keeps an older connection open.\r\n\r\nProtection could not be applied\r\nApprove the Windows administrator prompt and make sure the hosts file is not locked by another program.",
-   L"Windows edition\r\n\r\nThis portable Windows build uses the Windows hosts file. The Android VPN service and Android root APIs are not Windows features, so they are not offered as working modes here.\r\n\r\nThe hosts-file method changes name resolution for every application on this computer. It does not record each DNS request. The DNS page can open the current Windows resolver cache for inspection, but that cache is not a request history.\r\n\r\nSource checks test whether enabled HTTPS URLs respond. Download and apply fetches the lists, merges them with your rules, and updates the managed section of the hosts file. Your original file is saved before the first change."
+   L"How AdAway works\r\n\r\nAdAway downloads host lists and combines them with your custom rules. When protection is applied, Windows maps blocked hostnames to 0.0.0.0 in its hosts file. Administrator approval is requested only when the protected file needs to change.\r\n\r\nBlocked rules stop a domain. Allowed rules take priority over matching block rules. Redirected rules map a domain to the IP address you choose.\r\n\r\nAdd HTTPS URLs or local hosts files as sources, then choose Download and apply on the home screen.",
+   L"Common problems\r\n\r\nA source could not be read\r\nFor URL sources, check that the address starts with https:// and the site is reachable. For file sources, select an existing hosts or text file. Use Check sources on the home screen to check enabled sources.\r\n\r\nA site stopped working\r\nAdd the needed hostname to Allowed, then apply protection again.\r\n\r\nChanges do not appear right away\r\nAdAway flushes the Windows DNS cache after applying or restoring the hosts file. Restart the affected application if it keeps an older connection open.\r\n\r\nProtection could not be applied\r\nApprove the Windows administrator prompt and make sure the hosts file is not locked by another program.",
+   L"Windows edition\r\n\r\nThis portable Windows build uses the Windows hosts file. The Android VPN service and Android root APIs are not Windows features, so they are not offered as working modes here.\r\n\r\nThe hosts-file method changes name resolution for every application on this computer. It does not record each DNS request. The DNS page can open the current Windows resolver cache for inspection, but that cache is not a request history.\r\n\r\nSource checks verify enabled HTTPS URLs and local files are available. Download and apply fetches or reads the lists, merges them with your rules, and updates the managed section of the hosts file. Source rules appear in the lists after they have been applied. Your original file is saved before the first change."
   };
   SetWindowTextW(g_app.pageText,content[g_app.helpTab<0||g_app.helpTab>2?0:g_app.helpTab]);
  }else if(g_app.page==PAGE_LOG){
@@ -257,9 +300,12 @@ static void CreatePageControls(HWND hwnd)
   Add(hwnd,L"BUTTON",L"Blocked",BS_PUSHBUTTON,ID_RULE_BLOCKED);
   Add(hwnd,L"BUTTON",L"Allowed",BS_PUSHBUTTON,ID_RULE_ALLOWED);
   Add(hwnd,L"BUTTON",L"Redirected",BS_PUSHBUTTON,ID_RULE_REDIRECTED);
+  Add(hwnd,L"BUTTON",g_app.includeSourceRules?L"Source rules: Included":L"Source rules: Hidden",BS_PUSHBUTTON,ID_RULE_SOURCE_TOGGLE);
   g_app.ruleSearch=Add(hwnd,L"EDIT",L"",ES_AUTOHSCROLL|WS_BORDER,ID_RULE_SEARCH);
   SendMessageW(g_app.ruleSearch,EM_SETCUEBANNER,TRUE,(LPARAM)L"Search this list");
   g_app.ruleList=Add(hwnd,L"LISTBOX",L"",LBS_NOTIFY|WS_VSCROLL|WS_BORDER|LBS_NOINTEGRALHEIGHT,ID_RULE_LIST);
+  Add(hwnd,L"BUTTON",L"‹ Previous source page",BS_PUSHBUTTON,ID_RULE_SOURCE_PREVIOUS);
+  Add(hwnd,L"BUTTON",L"Next source page ›",BS_PUSHBUTTON,ID_RULE_SOURCE_NEXT);
   g_app.ruleDomainEdit=Add(hwnd,L"EDIT",L"",ES_AUTOHSCROLL|WS_BORDER,ID_RULE_DOMAIN);
   g_app.ruleTargetEdit=Add(hwnd,L"EDIT",L"",ES_AUTOHSCROLL|WS_BORDER,ID_RULE_TARGET);
   SendMessageW(g_app.ruleDomainEdit,EM_SETCUEBANNER,TRUE,(LPARAM)(g_app.selectedRuleType==1?L"example.com or *.example.com":L"example.com"));
@@ -345,10 +391,13 @@ static void Layout(HWND hwnd)
   Place(GetDlgItem(hwnd,ID_RULE_BLOCKED),p,120,tabW,38);
   Place(GetDlgItem(hwnd,ID_RULE_ALLOWED),p+tabW+gap,120,tabW,38);
   Place(GetDlgItem(hwnd,ID_RULE_REDIRECTED),p+2*(tabW+gap),120,contentW-2*(tabW+gap),38);
-  Place(g_app.ruleSearch,p,168,contentW,32);
-  int listH=h-466;if(listH<145)listH=145;
-  Place(g_app.ruleList,p,210,contentW,listH);
-  int detailsY=210+listH+8;
+  Place(GetDlgItem(hwnd,ID_RULE_SOURCE_TOGGLE),p,168,200,32);
+  Place(g_app.ruleSearch,p+210,168,contentW-210,32);
+  Place(GetDlgItem(hwnd,ID_RULE_SOURCE_PREVIOUS),p,208,174,32);
+  Place(GetDlgItem(hwnd,ID_RULE_SOURCE_NEXT),p+182,208,174,32);
+  int listH=h-508;if(listH<120)listH=120;
+  Place(g_app.ruleList,p,252,contentW,listH);
+  int detailsY=252+listH+8;
   BOOL redirect=g_app.selectedRuleType==2;
   int fieldW=redirect?(contentW-gap)/2:contentW;
   Place(g_app.ruleDomainEdit,p,detailsY+19,fieldW,32);
@@ -394,10 +443,18 @@ void UI_UpdateControls(HWND hwnd)
  if(g_app.page==PAGE_RULES&&IsWindow(g_app.ruleList)){
   int selected=(int)SendMessageW(g_app.ruleList,LB_GETCURSEL,0,0);
   BOOL enabled=selected!=LB_ERR;
-  EnableWindow(GetDlgItem(hwnd,ID_RULE_SAVE),enabled);
-  EnableWindow(GetDlgItem(hwnd,ID_RULE_TOGGLE),enabled);
-  EnableWindow(GetDlgItem(hwnd,ID_RULE_DELETE),enabled);
+  BOOL customEnabled=enabled&&!g_app.selectedSourceRule;
+  EnableWindow(GetDlgItem(hwnd,ID_RULE_SAVE),customEnabled);
+  EnableWindow(GetDlgItem(hwnd,ID_RULE_TOGGLE),customEnabled);
+  EnableWindow(GetDlgItem(hwnd,ID_RULE_DELETE),customEnabled);
   EnableWindow(GetDlgItem(hwnd,ID_RULE_COPY),enabled);
+  EnableWindow(GetDlgItem(hwnd,ID_RULE_SOURCE_TOGGLE),g_app.sourceRulesAvailable);
+  EnableWindow(GetDlgItem(hwnd,ID_RULE_SOURCE_PREVIOUS),g_app.includeSourceRules&&g_app.sourceRulesAvailable&&g_app.sourceRulePage>0);
+  EnableWindow(GetDlgItem(hwnd,ID_RULE_SOURCE_NEXT),g_app.includeSourceRules&&g_app.sourceRulesAvailable&&g_app.sourceRulePage+1<g_app.sourceRulePageCount);
+  wchar_t pageLabel[128];
+  if(!g_app.sourceRulesAvailable)wcscpy_s(pageLabel,_countof(pageLabel),L"Source rules unavailable until applied");
+  else _snwprintf_s(pageLabel,_countof(pageLabel),_TRUNCATE,L"Source rules: %s · %d/%d",g_app.includeSourceRules?L"Included":L"Hidden",g_app.sourceRulePage+1,g_app.sourceRulePageCount?g_app.sourceRulePageCount:1);
+  SetWindowTextW(GetDlgItem(hwnd,ID_RULE_SOURCE_TOGGLE),pageLabel);
  }
  if(g_app.page==PAGE_SOURCES&&IsWindow(g_app.sourceList)){
   int selected=(int)SendMessageW(g_app.sourceList,LB_GETCURSEL,0,0);
@@ -410,7 +467,7 @@ void UI_UpdateControls(HWND hwnd)
   EnableWindow(GetDlgItem(hwnd,ID_SOURCE_DELETE),enabled);
  }
 }
-typedef struct WorkerData {ApplyResult result;Settings settings;RuleSet blocked,allowed,redirected;HWND owner;BOOL restore;BOOL check;} WorkerData;
+typedef struct WorkerData {ApplyResult result;Settings settings;RuleSet blocked,allowed,redirected,sourceBlocked,sourceAllowed,sourceRedirected;HWND owner;BOOL restore;BOOL check;BOOL sourceCacheSaved;} WorkerData;
 static BOOL IsProcessElevated(void)
 {
  HANDLE token=NULL;TOKEN_ELEVATION elevation={0};DWORD size=0;
@@ -434,7 +491,8 @@ static BOOL RelaunchElevated(HWND hwnd,const wchar_t *arguments)
 }
 static void FreeWorkerData(WorkerData *d)
 {
- RuleSet_Free(&d->blocked);RuleSet_Free(&d->allowed);RuleSet_Free(&d->redirected);free(d);
+ RuleSet_Free(&d->blocked);RuleSet_Free(&d->allowed);RuleSet_Free(&d->redirected);
+ RuleSet_Free(&d->sourceBlocked);RuleSet_Free(&d->sourceAllowed);RuleSet_Free(&d->sourceRedirected);free(d);
 }
 static DWORD WINAPI ApplyWorker(void *arg)
 {
@@ -446,11 +504,12 @@ static DWORD WINAPI ApplyWorker(void *arg)
   d->result.success=Blocklist_CheckSources(&d->settings,&d->result);
  }else{
   RuleSet_Init(&d->blocked);RuleSet_Init(&d->allowed);RuleSet_Init(&d->redirected);
-  if(Blocklist_Build(&d->settings,&d->blocked,&d->allowed,&d->redirected,&d->result)){
+  RuleSet_Init(&d->sourceBlocked);RuleSet_Init(&d->sourceAllowed);RuleSet_Init(&d->sourceRedirected);
+  if(Blocklist_Build(&d->settings,&d->blocked,&d->allowed,&d->redirected,&d->sourceBlocked,&d->sourceAllowed,&d->sourceRedirected,&d->result)){
    if(!Hosts_Apply(&d->settings,&d->blocked,&d->allowed,&d->redirected)){
     d->result.success=FALSE;
     wcscpy_s(d->result.message,512,L"Could not safely update the Windows hosts file. Check administrator access and file permissions.");
-   }else d->result.success=TRUE;
+   }else {d->result.success=TRUE;d->sourceCacheSaved=Blocklist_SaveSourceRules(&d->settings,&d->sourceBlocked,&d->sourceAllowed,&d->sourceRedirected);}
   }
  }
  if(!PostMessageW(d->owner,WM_APP_DONE,0,(LPARAM)d))FreeWorkerData(d);
@@ -780,13 +839,13 @@ LRESULT CALLBACK MainWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
     Text(dc,24,22,L"‹  AdAway",20,FG,TRUE);
     if(g_app.page==PAGE_SOURCES){
      int listH=height-390;if(listH<180)listH=180;if(listH>360)listH=360;int detailsY=132+listH+16;
-     Text(dc,24,68,L"Hosts sources",22,FG,TRUE);Text(dc,24,102,L"Choose lists to include, then return to Overview and apply.",14,MUTED,FALSE);
+     Text(dc,24,68,L"Hosts sources",22,FG,TRUE);Text(dc,24,102,L"Choose HTTPS URLs or local files, then return to Overview and apply.",14,MUTED,FALSE);
      Text(dc,24,detailsY,L"Source name",13,MUTED,FALSE);Text(dc,24,detailsY+40,L"Source URL",13,MUTED,FALSE);
      Text(dc,24,detailsY+80,L"Source format",13,MUTED,FALSE);
     }else if(g_app.page==PAGE_RULES){
      int listH=height-466;if(listH<145)listH=145;int detailsY=210+listH+8;
      const wchar_t *titles[]={L"Blocked hosts",L"Allowed hosts",L"Redirected hosts"};
-     const wchar_t *descriptions[]={L"Domains in this list are mapped to 0.0.0.0.",L"Allowed domains override matching block rules.",L"Each entry maps an IP address to a hostname."};
+     const wchar_t *descriptions[]={L"Source rules and custom domains map to 0.0.0.0.",L"Allowed domains override matching block rules.",L"Each entry maps an IP address to a hostname."};
      Text(dc,24,58,titles[g_app.selectedRuleType],22,FG,TRUE);
      Text(dc,24,88,descriptions[g_app.selectedRuleType],13,MUTED,FALSE);
      Text(dc,24,detailsY,L"Hostname",13,MUTED,FALSE);
@@ -823,10 +882,13 @@ LRESULT CALLBACK MainWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
   case WM_COMMAND:{
    int id=LOWORD(wp);
    if(g_app.page==PAGE_SETUP&&id!=ID_CHOOSE_METHOD&&id!=ID_VPN_METHOD)return 0;
-   if(g_app.page==PAGE_RULES&&id==ID_RULE_BLOCKED){SaveEdits();g_app.selectedRuleType=0;ClearControls(hwnd);Layout(hwnd);InvalidateRect(hwnd,NULL,TRUE);return 0;}
-   if(g_app.page==PAGE_RULES&&id==ID_RULE_ALLOWED){SaveEdits();g_app.selectedRuleType=1;ClearControls(hwnd);Layout(hwnd);InvalidateRect(hwnd,NULL,TRUE);return 0;}
-   if(g_app.page==PAGE_RULES&&id==ID_RULE_REDIRECTED){SaveEdits();g_app.selectedRuleType=2;ClearControls(hwnd);Layout(hwnd);InvalidateRect(hwnd,NULL,TRUE);return 0;}
-   if(g_app.page==PAGE_RULES&&id==ID_RULE_SEARCH&&HIWORD(wp)==EN_CHANGE){RebuildRuleList(hwnd);UI_UpdateControls(hwnd);return 0;}
+   if(g_app.page==PAGE_RULES&&id==ID_RULE_BLOCKED){SaveEdits();g_app.selectedRuleType=0;g_app.sourceRulePage=0;ClearControls(hwnd);Layout(hwnd);InvalidateRect(hwnd,NULL,TRUE);return 0;}
+   if(g_app.page==PAGE_RULES&&id==ID_RULE_ALLOWED){SaveEdits();g_app.selectedRuleType=1;g_app.sourceRulePage=0;ClearControls(hwnd);Layout(hwnd);InvalidateRect(hwnd,NULL,TRUE);return 0;}
+   if(g_app.page==PAGE_RULES&&id==ID_RULE_REDIRECTED){SaveEdits();g_app.selectedRuleType=2;g_app.sourceRulePage=0;ClearControls(hwnd);Layout(hwnd);InvalidateRect(hwnd,NULL,TRUE);return 0;}
+   if(g_app.page==PAGE_RULES&&id==ID_RULE_SOURCE_TOGGLE){g_app.includeSourceRules=!g_app.includeSourceRules;g_app.sourceRulePage=0;RebuildRuleList(hwnd);UI_UpdateControls(hwnd);InvalidateRect(hwnd,NULL,TRUE);return 0;}
+   if(g_app.page==PAGE_RULES&&id==ID_RULE_SOURCE_PREVIOUS&&g_app.sourceRulePage>0){g_app.sourceRulePage--;RebuildRuleList(hwnd);UI_UpdateControls(hwnd);return 0;}
+   if(g_app.page==PAGE_RULES&&id==ID_RULE_SOURCE_NEXT&&g_app.sourceRulePage+1<g_app.sourceRulePageCount){g_app.sourceRulePage++;RebuildRuleList(hwnd);UI_UpdateControls(hwnd);return 0;}
+   if(g_app.page==PAGE_RULES&&id==ID_RULE_SEARCH&&HIWORD(wp)==EN_CHANGE){g_app.sourceRulePage=0;RebuildRuleList(hwnd);UI_UpdateControls(hwnd);return 0;}
    if(g_app.page==PAGE_RULES&&id==ID_RULE_LIST&&HIWORD(wp)==LBN_SELCHANGE){LoadSelectedRule(hwnd);return 0;}
    if(g_app.page==PAGE_RULES&&id==ID_RULE_ADD){size_t before=wcsnlen_s(CurrentRuleText(),MAX_RULE_TEXT);ReplaceSelectedRule(hwnd,0);if(wcsnlen_s(CurrentRuleText(),MAX_RULE_TEXT)>before&&g_ruleVisibleCount){SendMessageW(g_app.ruleList,LB_SETCURSEL,g_ruleVisibleCount-1,0);LoadSelectedRule(hwnd);UI_UpdateControls(hwnd);}return 0;}
    if(g_app.page==PAGE_RULES&&id==ID_RULE_SAVE){ReplaceSelectedRule(hwnd,1);return 0;}
@@ -909,9 +971,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
    if(d->result.success){
     if(d->restore){g_app.protectionOn=FALSE;g_app.sourceCheckOnly=FALSE;g_app.blockedCount=g_app.allowedCount=g_app.redirectedCount=0;g_app.settings.savedBlockedCount=g_app.settings.savedAllowedCount=g_app.settings.savedRedirectedCount=0;Settings_Save(&g_app.settings);g_app.updatedSources=0;wcscpy_s(g_app.status,256,L"Original hosts file restored.");}
     else if(d->check){g_app.updatedSources=d->result.updatedSources;g_app.sourceCheckOnly=TRUE;wcsncpy_s(g_app.status,256,d->result.message,_TRUNCATE);}
-    else{g_app.blockedCount=d->result.blockedCount;g_app.allowedCount=d->result.allowedCount;g_app.redirectedCount=d->result.redirectedCount;g_app.settings.savedBlockedCount=g_app.blockedCount;g_app.settings.savedAllowedCount=g_app.allowedCount;g_app.settings.savedRedirectedCount=g_app.redirectedCount;g_app.configurationDirty=FALSE;g_app.settings.configurationDirty=FALSE;Settings_Save(&g_app.settings);g_app.updatedSources=d->result.updatedSources;g_app.protectionOn=TRUE;g_app.sourceCheckOnly=FALSE;wcscpy_s(g_app.status,256,L"Protection updated successfully.");}
+    else{g_app.blockedCount=d->result.blockedCount;g_app.allowedCount=d->result.allowedCount;g_app.redirectedCount=d->result.redirectedCount;g_app.settings.savedBlockedCount=g_app.blockedCount;g_app.settings.savedAllowedCount=g_app.allowedCount;g_app.settings.savedRedirectedCount=g_app.redirectedCount;g_app.configurationDirty=FALSE;g_app.settings.configurationDirty=FALSE;Settings_Save(&g_app.settings);g_app.updatedSources=d->result.updatedSources;g_app.protectionOn=TRUE;g_app.sourceCheckOnly=FALSE;g_app.sourceRulesAvailable=d->sourceCacheSaved;wcscpy_s(g_app.status,256,d->sourceCacheSaved?L"Protection updated successfully.":L"Protection updated; the source list view could not be saved.");}
    }else{wcsncpy_s(g_app.status,256,d->result.message,_TRUNCATE);MessageBoxW(hwnd,d->result.message,APP_TITLE,MB_ICONWARNING);}
-   FreeWorkerData(d);InvalidateRect(hwnd,NULL,TRUE);return 0;
+   FreeWorkerData(d);if(g_app.page==PAGE_RULES){ClearControls(hwnd);Layout(hwnd);}InvalidateRect(hwnd,NULL,TRUE);return 0;
   }
   case WM_APP_STARTUP_CHECK:
    if(g_app.settings.method==METHOD_HOSTS&&g_app.settings.checkSourcesOnStart)UI_StartSourceCheck(hwnd);
