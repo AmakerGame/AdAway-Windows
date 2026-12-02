@@ -17,7 +17,7 @@ Download the latest archives from the [Actions builds](https://github.com/Amaker
 ## Features
 
 - Downloads HTTPS host lists, including the official AdAway list.
-- Checks enabled source URLs and separately downloads and applies their lists.
+- Can check enabled source URLs on startup and separately download and apply their lists.
 - Manages blocked, allowed, and redirected hosts in separate searchable lists, including add, edit, enable/disable, delete, and copy actions.
 - Adds, edits, removes, enables, disables, and classifies host sources as block, allow, or redirect lists.
 - Backs up and restores source settings and all three custom lists.

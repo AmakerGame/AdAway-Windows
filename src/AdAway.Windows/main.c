@@ -55,6 +55,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
     if (!hwnd) return 1;
     g_app.window = hwnd;
     ShowWindow(hwnd, show); UpdateWindow(hwnd);
+    if(!g_app.runElevatedApply&&!g_app.runElevatedRestore)PostMessageW(hwnd,WM_APP_STARTUP_CHECK,0,0);
     if (g_app.runElevatedApply) UI_StartApply(hwnd);
     if (g_app.runElevatedRestore) UI_StartRestore(hwnd);
     ACCEL shortcutTable[] = {

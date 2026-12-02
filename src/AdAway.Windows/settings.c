@@ -87,6 +87,7 @@ static void Settings_LoadInternal(Settings *settings, const wchar_t *folder)
     int method = GetPrivateProfileIntW(L"Application", L"AdBlockMethod", METHOD_UNSET, settings->settingsPath);
     settings->method = method == METHOD_HOSTS || method == METHOD_VPN ? (AdBlockMethod)method : METHOD_UNSET;
     settings->configurationDirty = GetPrivateProfileIntW(L"Application", L"ConfigurationDirty", 0, settings->settingsPath) != 0;
+    settings->checkSourcesOnStart = GetPrivateProfileIntW(L"Application", L"CheckSourcesOnStart", 1, settings->settingsPath) != 0;
     settings->savedBlockedCount = (size_t)GetPrivateProfileIntW(L"Application", L"BlockedCount", 0, settings->settingsPath);
     settings->savedAllowedCount = (size_t)GetPrivateProfileIntW(L"Application", L"AllowedCount", 0, settings->settingsPath);
     settings->savedRedirectedCount = (size_t)GetPrivateProfileIntW(L"Application", L"RedirectedCount", 0, settings->settingsPath);
@@ -132,6 +133,7 @@ void Settings_Save(Settings *settings)
     _snwprintf_s(value, 32, _TRUNCATE, L"%d", settings->method);
     WritePrivateProfileStringW(L"Application", L"AdBlockMethod", value, settings->settingsPath);
     WritePrivateProfileStringW(L"Application", L"ConfigurationDirty", settings->configurationDirty ? L"1" : L"0", settings->settingsPath);
+    WritePrivateProfileStringW(L"Application", L"CheckSourcesOnStart", settings->checkSourcesOnStart ? L"1" : L"0", settings->settingsPath);
     _snwprintf_s(number, 32, _TRUNCATE, L"%zu", settings->savedBlockedCount);
     WritePrivateProfileStringW(L"Application", L"BlockedCount", number, settings->settingsPath);
     _snwprintf_s(number, 32, _TRUNCATE, L"%zu", settings->savedAllowedCount);

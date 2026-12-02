@@ -270,6 +270,7 @@ static void CreatePageControls(HWND hwnd)
   Add(hwnd,L"BUTTON",L"Help and tips",BS_PUSHBUTTON,ID_SHOW_HELP);
   Add(hwnd,L"BUTTON",L"DNS request log",BS_PUSHBUTTON,ID_SHOW_LOG);
   Add(hwnd,L"BUTTON",L"Support the project",BS_PUSHBUTTON,ID_SHOW_SUPPORT);
+  Add(hwnd,L"BUTTON",g_app.settings.checkSourcesOnStart?L"Check sources on start: On":L"Check sources on start: Off",BS_PUSHBUTTON,ID_UPDATE_ON_START);
  }else if(g_app.page==PAGE_HELP){
   Add(hwnd,L"BUTTON",L"‹  AdAway",BS_PUSHBUTTON,ID_HOME);
   Add(hwnd,L"BUTTON",L"FAQ",BS_PUSHBUTTON,ID_HELP_FAQ);
@@ -356,6 +357,7 @@ static void Layout(HWND hwnd)
   Place(GetDlgItem(hwnd,ID_SHOW_HELP),p,388,thirdW,42);
   Place(GetDlgItem(hwnd,ID_SHOW_LOG),p+thirdW+gap,388,thirdW,42);
   Place(GetDlgItem(hwnd,ID_SHOW_SUPPORT),p+2*(thirdW+gap),388,contentW-2*(thirdW+gap),42);
+  Place(GetDlgItem(hwnd,ID_UPDATE_ON_START),p,442,contentW,38);
  }else if(g_app.page==PAGE_HELP){
   int gap=10,tabW=(contentW-2*gap)/3;
   Place(GetDlgItem(hwnd,ID_HELP_FAQ),p,108,tabW,38);
@@ -770,8 +772,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
      Text(dc,44,166,g_app.settings.method==METHOD_HOSTS?L"Windows hosts file (administrator approval when needed)":L"Not selected",15,MUTED,FALSE);
      Text(dc,24,230,L"Protection and system file",14,MUTED,TRUE);
      Text(dc,24,284,L"Backup and restore custom rules and source settings",14,MUTED,TRUE);
-     Text(dc,24,444,L"Ctrl+1 Overview  ·  Ctrl+2 Sources  ·  Ctrl+3 Lists  ·  Ctrl+4 Settings",13,MUTED,FALSE);
-     Text(dc,24,466,L"Ctrl+R Download and apply  ·  Ctrl+S Save",13,MUTED,FALSE);
+     Text(dc,24,488,L"Ctrl+1 Overview  ·  Ctrl+2 Sources  ·  Ctrl+3 Lists  ·  Ctrl+4 Settings",13,MUTED,FALSE);
+     Text(dc,24,510,L"Ctrl+R Download and apply  ·  Ctrl+S Save",13,MUTED,FALSE);
     }else if(g_app.page==PAGE_HELP){
      const wchar_t *titles[]={L"Help and tips",L"Common problems",L"Windows edition"};
      Text(dc,24,68,titles[g_app.helpTab<0||g_app.helpTab>2?0:g_app.helpTab],22,FG,TRUE);
@@ -812,6 +814,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
    if(id==ID_SHOW_HELP){g_app.helpTab=0;UI_SetPage(hwnd,PAGE_HELP);return 0;}
    if(id==ID_SHOW_LOG){UI_SetPage(hwnd,PAGE_LOG);return 0;}
    if(id==ID_SHOW_SUPPORT){UI_SetPage(hwnd,PAGE_SUPPORT);return 0;}
+   if(id==ID_UPDATE_ON_START){g_app.settings.checkSourcesOnStart=!g_app.settings.checkSourcesOnStart;Settings_Save(&g_app.settings);SetWindowTextW(GetDlgItem(hwnd,ID_UPDATE_ON_START),g_app.settings.checkSourcesOnStart?L"Check sources on start: On":L"Check sources on start: Off");InvalidateRect(hwnd,NULL,TRUE);return 0;}
    if(id==ID_BACKUP_EXPORT){wchar_t message[256]=L"";if(Backup_Export(hwnd,&g_app.settings,message,_countof(message))&&message[0])MessageBoxW(hwnd,message,APP_TITLE,MB_ICONINFORMATION);else if(message[0])MessageBoxW(hwnd,message,APP_TITLE,MB_ICONWARNING);return 0;}
    if(id==ID_BACKUP_IMPORT){wchar_t message[256]=L"";if(Backup_Import(hwnd,&g_app.settings,message,_countof(message))){wchar_t hostsPath[MAX_PATH];if(Hosts_GetPath(hostsPath,MAX_PATH))g_app.protectionOn=Hosts_IsActive(hostsPath);if(g_app.protectionOn){g_app.blockedCount=g_app.settings.savedBlockedCount;g_app.allowedCount=g_app.settings.savedAllowedCount;g_app.redirectedCount=g_app.settings.savedRedirectedCount;}else g_app.blockedCount=g_app.allowedCount=g_app.redirectedCount=0;g_app.updatedSources=0;g_app.sourceCheckOnly=FALSE;g_app.configurationDirty=TRUE;g_app.settings.configurationDirty=TRUE;Settings_Save(&g_app.settings);MessageBoxW(hwnd,message,APP_TITLE,MB_ICONINFORMATION);InvalidateRect(hwnd,NULL,TRUE);}else if(message[0])MessageBoxW(hwnd,message,APP_TITLE,MB_ICONWARNING);return 0;}
    if(id==ID_OPEN_HOSTS){wchar_t hostsPath[MAX_PATH],parameters[MAX_PATH+8];if(Hosts_GetPath(hostsPath,MAX_PATH)){_snwprintf_s(parameters,_countof(parameters),_TRUNCATE,L"\"%s\"",hostsPath);HINSTANCE result=ShellExecuteW(hwnd,L"runas",L"notepad.exe",parameters,NULL,SW_SHOWNORMAL);if((INT_PTR)result<=32)MessageBoxW(hwnd,L"Could not open the Windows hosts file.",APP_TITLE,MB_ICONWARNING);}return 0;}
@@ -869,6 +872,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
    }else{wcsncpy_s(g_app.status,256,d->result.message,_TRUNCATE);MessageBoxW(hwnd,d->result.message,APP_TITLE,MB_ICONWARNING);}
    FreeWorkerData(d);InvalidateRect(hwnd,NULL,TRUE);return 0;
   }
+  case WM_APP_STARTUP_CHECK:
+   if(g_app.settings.method==METHOD_HOSTS&&g_app.settings.checkSourcesOnStart)UI_StartSourceCheck(hwnd);
+   return 0;
   case WM_CLOSE:
    if(g_app.busy){MessageBoxW(hwnd,L"Please wait for the hosts-file operation to finish before closing AdAway.",APP_TITLE,MB_ICONINFORMATION);return 0;}
    SaveEdits();DestroyWindow(hwnd);return 0;

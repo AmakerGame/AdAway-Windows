@@ -51,6 +51,8 @@
 #define ID_SUPPORT_PAYPAL 1044
 #define ID_SUPPORT_SPONSOR 1045
 #define ID_RULE_COPY 1046
+#define ID_UPDATE_ON_START 1047
+#define WM_APP_STARTUP_CHECK (WM_APP + 2)
 #define MAX_VISIBLE_RULES 32768
 
 typedef struct HostSource {
@@ -78,6 +80,7 @@ typedef struct Settings {
     wchar_t backupPath[MAX_PATH];
     AdBlockMethod method;
     BOOL configurationDirty;
+    BOOL checkSourcesOnStart;
     size_t savedBlockedCount;
     size_t savedAllowedCount;
     size_t savedRedirectedCount;
