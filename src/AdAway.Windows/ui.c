@@ -114,6 +114,7 @@ static BOOL RuleIpValid(const wchar_t *value)
 static void ClearControls(HWND hwnd){HWND c=GetWindow(hwnd,GW_CHILD);while(c){HWND next=GetWindow(c,GW_HWNDNEXT);DestroyWindow(c);c=next;}g_app.sourceList=g_app.sourceNameEdit=g_app.sourceUrlEdit=g_app.allowEdit=g_app.blockEdit=NULL;g_app.ruleList=g_app.ruleSearch=g_app.ruleDomainEdit=g_app.ruleTargetEdit=g_app.pageText=NULL;}
 static void RebuildRuleList(HWND hwnd)
 {
+ (void)hwnd;
  if(!IsWindow(g_app.ruleList))return;
  SendMessageW(g_app.ruleList,LB_RESETCONTENT,0,0);g_ruleLineCount=0;g_ruleVisibleCount=0;
  wchar_t *text=CurrentRuleText();size_t length=wcsnlen_s(text,MAX_RULE_TEXT);int begin=0;

@@ -50,7 +50,8 @@ static void WriteUtf8Text(const wchar_t *path, const wchar_t *text)
     if (bytes < 0) return;
     char *buffer = (char *)malloc((size_t)bytes + 3);
     if (!buffer) return;
-    buffer[0] = (char)0xEF; buffer[1] = (char)0xBB; buffer[2] = (char)0xBF;
+    static const unsigned char utf8Bom[] = { 0xEF, 0xBB, 0xBF };
+    memcpy(buffer, utf8Bom, sizeof(utf8Bom));
     if (bytes > 0) WideCharToMultiByte(CP_UTF8, 0, text, chars, buffer + 3, bytes, NULL, NULL);
     HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (file != INVALID_HANDLE_VALUE) {
