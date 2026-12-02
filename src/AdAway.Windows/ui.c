@@ -7,6 +7,7 @@
 #include <windowsx.h>
 #include <ws2tcpip.h>
 #include <shlwapi.h>
+#include <commdlg.h>
 
 #define WM_APP_DONE (WM_APP + 1)
 static const COLORREF BG=RGB(17,17,17), CARD=RGB(66,66,66), BAR=RGB(43,43,43), RED=RGB(183,28,28), FG=RGB(245,245,245), MUTED=RGB(204,204,204), PALE=RGB(218,218,218);
@@ -84,6 +85,10 @@ static const wchar_t *SourceTypeName(const HostSource *source)
  if(source->allowList)return L"Allow list";
  if(source->redirectList)return L"Redirect list";
  return L"Block list";
+}
+static const wchar_t *SourceLocationName(const HostSource *source)
+{
+ return source->localFile?L"Location: File":L"Location: URL";
 }
 static const wchar_t *DisabledRulePrefix(void){return L"# AdAway-disabled: ";}
 static void TrimRule(wchar_t *text)
@@ -223,7 +228,7 @@ static void CreatePageControls(HWND hwnd)
   g_app.sourceList=Add(hwnd,L"LISTBOX",L"",LBS_NOTIFY|WS_VSCROLL|WS_BORDER,1);
   for(int i=0;i<g_app.settings.sourceCount;i++){
    wchar_t row[360];
-   _snwprintf_s(row,360,_TRUNCATE,L"%s%s  [%s]  —  %s",g_app.settings.sources[i].enabled?L"✓  ":L"○  ",g_app.settings.sources[i].name,SourceTypeName(&g_app.settings.sources[i]),g_app.settings.sources[i].url);
+   _snwprintf_s(row,360,_TRUNCATE,L"%s%s  [%s · %s]  —  %s",g_app.settings.sources[i].enabled?L"✓  ":L"○  ",g_app.settings.sources[i].name,SourceTypeName(&g_app.settings.sources[i]),g_app.settings.sources[i].localFile?L"FILE":L"URL",g_app.settings.sources[i].url);
    SendMessageW(g_app.sourceList,LB_ADDSTRING,0,(LPARAM)row);
   }
   if(g_app.selectedSource>=0&&g_app.selectedSource<g_app.settings.sourceCount){
@@ -231,10 +236,15 @@ static void CreatePageControls(HWND hwnd)
    SendMessageW(g_app.sourceList,LB_SETCURSEL,g_app.selectedSource,0);
    g_app.sourceNameEdit=Add(hwnd,L"EDIT",source->name,ES_AUTOHSCROLL|WS_BORDER,2);
    g_app.sourceUrlEdit=Add(hwnd,L"EDIT",source->url,ES_AUTOHSCROLL|WS_BORDER,3);
+   Add(hwnd,L"BUTTON",SourceLocationName(source),BS_PUSHBUTTON,ID_SOURCE_LOCATION_TYPE);
   }else{
    g_app.sourceNameEdit=Add(hwnd,L"EDIT",L"",ES_AUTOHSCROLL|WS_BORDER,2);
    g_app.sourceUrlEdit=Add(hwnd,L"EDIT",L"",ES_AUTOHSCROLL|WS_BORDER,3);
+   Add(hwnd,L"BUTTON",L"Location: URL",BS_PUSHBUTTON,ID_SOURCE_LOCATION_TYPE);
   }
+  SendMessageW(g_app.sourceNameEdit,EM_SETCUEBANNER,TRUE,(LPARAM)L"Source name");
+  SendMessageW(g_app.sourceUrlEdit,EM_SETCUEBANNER,TRUE,(LPARAM)L"HTTPS URL or local hosts file path");
+  Add(hwnd,L"BUTTON",L"Browse…",BS_PUSHBUTTON,ID_SOURCE_BROWSE);
   Add(hwnd,L"BUTTON",L"Add source",BS_PUSHBUTTON,ID_ADD);
   Add(hwnd,L"BUTTON",L"Save source",BS_PUSHBUTTON,ID_SAVE);
   Add(hwnd,L"BUTTON",L"Enable / disable",BS_PUSHBUTTON,ID_TOGGLE_SOURCE);
@@ -318,7 +328,11 @@ static void Layout(HWND hwnd)
   Place(g_app.sourceList,p,132,contentW,listH);
   Place(g_app.sourceNameEdit,p,detailsY+28,contentW,32);
   Place(g_app.sourceUrlEdit,p,detailsY+68,contentW,32);
-  Place(GetDlgItem(hwnd,ID_SOURCE_TYPE),p,detailsY+108,180,34);
+  int modeGap=8,policyW=contentW<450?contentW*38/100:180,locationW=contentW<450?contentW*34/100:180;
+  if(policyW+locationW+2*modeGap>contentW){policyW=contentW/3;locationW=contentW/3;}
+  Place(GetDlgItem(hwnd,ID_SOURCE_TYPE),p,detailsY+108,policyW,34);
+  Place(GetDlgItem(hwnd,ID_SOURCE_LOCATION_TYPE),p+policyW+modeGap,detailsY+108,locationW,34);
+  Place(GetDlgItem(hwnd,ID_SOURCE_BROWSE),p+policyW+locationW+2*modeGap,detailsY+108,contentW-policyW-locationW-2*modeGap,34);
   int groupW=450;if(groupW>contentW)groupW=contentW;
   int buttonX=p+(contentW-groupW)/2;
   int sourceButtonGap=8,sourceButtonW=(groupW-3*sourceButtonGap)/4,sourceButtonY=h-52;
@@ -391,6 +405,8 @@ void UI_UpdateControls(HWND hwnd)
   EnableWindow(GetDlgItem(hwnd,ID_SAVE),enabled);
   EnableWindow(GetDlgItem(hwnd,ID_TOGGLE_SOURCE),enabled);
   EnableWindow(GetDlgItem(hwnd,ID_SOURCE_TYPE),enabled);
+  EnableWindow(GetDlgItem(hwnd,ID_SOURCE_LOCATION_TYPE),enabled);
+  EnableWindow(GetDlgItem(hwnd,ID_SOURCE_BROWSE),enabled&&g_app.selectedSource>=0&&g_app.selectedSource<g_app.settings.sourceCount&&g_app.settings.sources[g_app.selectedSource].localFile);
   EnableWindow(GetDlgItem(hwnd,ID_SOURCE_DELETE),enabled);
  }
 }
@@ -470,8 +486,11 @@ void UI_StartApply(HWND hwnd)
  if(g_app.settings.method!=METHOD_HOSTS){UI_SetPage(hwnd,PAGE_SETUP);return;}
  for(int i=0;i<g_app.settings.sourceCount;i++){
   HostSource *source=&g_app.settings.sources[i];
-  if(source->enabled&&(!source->name[0]||_wcsnicmp(source->url,L"https://",8)!=0||!source->url[8])){
-   MessageBoxW(hwnd,L"One of the enabled sources is incomplete. Finish its name and HTTPS URL before updating.",APP_TITLE,MB_ICONWARNING);
+  DWORD attributes=source->localFile?GetFileAttributesW(source->url):INVALID_FILE_ATTRIBUTES;
+  BOOL invalidLocation=source->localFile?(attributes==INVALID_FILE_ATTRIBUTES||(attributes&FILE_ATTRIBUTE_DIRECTORY)):
+   (_wcsnicmp(source->url,L"https://",8)!=0||!source->url[8]);
+  if(source->enabled&&(!source->name[0]||invalidLocation)){
+   MessageBoxW(hwnd,source->localFile?L"One of the enabled sources has no readable local file. Select an existing hosts file first.":L"One of the enabled sources is incomplete. Finish its name and HTTPS URL before updating.",APP_TITLE,MB_ICONWARNING);
    g_app.selectedSource=i;UI_SetPage(hwnd,PAGE_SOURCES);return;
   }
  }
@@ -692,9 +711,10 @@ static void SaveEdits(void)
   HostSource*s=&g_app.settings.sources[g_app.selectedSource];
   wchar_t oldName[MAX_SOURCE_NAME],oldUrl[MAX_SOURCE_URL];
   wcsncpy_s(oldName,MAX_SOURCE_NAME,s->name,_TRUNCATE);wcsncpy_s(oldUrl,MAX_SOURCE_URL,s->url,_TRUNCATE);
+  BOOL oldLocalFile=s->localFile;
   if(IsWindow(g_app.sourceNameEdit))GetWindowTextW(g_app.sourceNameEdit,s->name,MAX_SOURCE_NAME);
   if(IsWindow(g_app.sourceUrlEdit))GetWindowTextW(g_app.sourceUrlEdit,s->url,MAX_SOURCE_URL);
-  if(wcscmp(oldName,s->name)!=0||wcscmp(oldUrl,s->url)!=0){g_app.configurationDirty=TRUE;g_app.settings.configurationDirty=TRUE;}
+  if(wcscmp(oldName,s->name)!=0||wcscmp(oldUrl,s->url)!=0||oldLocalFile!=s->localFile){g_app.configurationDirty=TRUE;g_app.settings.configurationDirty=TRUE;}
  }
  if(g_app.page==PAGE_RULES){
   Settings_SaveRuleFiles(&g_app.settings);
@@ -707,7 +727,12 @@ static BOOL SourceEditorValid(HWND hwnd)
  if(g_app.selectedSource<0||g_app.selectedSource>=g_app.settings.sourceCount)return FALSE;
  SaveEdits();HostSource*s=&g_app.settings.sources[g_app.selectedSource];
  if(!s->name[0]){MessageBoxW(hwnd,L"Enter a name for this source.",APP_TITLE,MB_ICONWARNING);SetFocus(g_app.sourceNameEdit);return FALSE;}
- if(_wcsnicmp(s->url,L"https://",8)!=0||s->url[8]==L'\0'){
+ if(s->localFile){
+  DWORD attributes=GetFileAttributesW(s->url);
+  if(!s->url[0]||attributes==INVALID_FILE_ATTRIBUTES||(attributes&FILE_ATTRIBUTE_DIRECTORY)){
+   MessageBoxW(hwnd,L"Choose an existing local hosts file.",APP_TITLE,MB_ICONWARNING);SetFocus(g_app.sourceUrlEdit);return FALSE;
+  }
+ }else if(_wcsnicmp(s->url,L"https://",8)!=0||s->url[8]==L'\0'){
   MessageBoxW(hwnd,L"Enter a complete HTTPS URL for this source.",APP_TITLE,MB_ICONWARNING);SetFocus(g_app.sourceUrlEdit);return FALSE;
  }
  return TRUE;
@@ -833,9 +858,24 @@ LRESULT CALLBACK MainWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
    if(id==ID_ADD){
     SaveEdits();
     if(g_app.settings.sourceCount<MAX_SOURCES){int i=g_app.settings.sourceCount++;HostSource*s=&g_app.settings.sources[i];
-     wcscpy_s(s->name,MAX_SOURCE_NAME,L"New hosts source");wcscpy_s(s->url,MAX_SOURCE_URL,L"https://");s->enabled=TRUE;g_app.selectedSource=i;
+     ZeroMemory(s,sizeof(*s));wcscpy_s(s->name,MAX_SOURCE_NAME,L"New hosts source");wcscpy_s(s->url,MAX_SOURCE_URL,L"https://");s->enabled=TRUE;g_app.selectedSource=i;
      g_app.configurationDirty=TRUE;g_app.settings.configurationDirty=TRUE;Settings_Save(&g_app.settings);ClearControls(hwnd);Layout(hwnd);InvalidateRect(hwnd,NULL,TRUE);
     }else MessageBoxW(hwnd,L"The maximum of 128 hosts sources has been reached.",APP_TITLE,MB_ICONINFORMATION);
+    return 0;
+   }
+   if(id==ID_SOURCE_LOCATION_TYPE&&g_app.selectedSource>=0&&g_app.selectedSource<g_app.settings.sourceCount){
+    SaveEdits();HostSource*s=&g_app.settings.sources[g_app.selectedSource];s->localFile=!s->localFile;
+    g_app.configurationDirty=TRUE;g_app.settings.configurationDirty=TRUE;Settings_Save(&g_app.settings);
+    ClearControls(hwnd);Layout(hwnd);InvalidateRect(hwnd,NULL,TRUE);return 0;
+   }
+   if(id==ID_SOURCE_BROWSE&&g_app.selectedSource>=0&&g_app.selectedSource<g_app.settings.sourceCount){
+    HostSource*s=&g_app.settings.sources[g_app.selectedSource];
+    SaveEdits();wchar_t path[MAX_SOURCE_URL];wcsncpy_s(path,MAX_SOURCE_URL,s->url,_TRUNCATE);
+    OPENFILENAMEW dialog={0};dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=hwnd;
+    dialog.lpstrFilter=L"Hosts and text files (*.txt;*.hosts;*.list)\0*.txt;*.hosts;*.list\0All files (*.*)\0*.*\0\0";
+    dialog.lpstrFile=path;dialog.nMaxFile=MAX_SOURCE_URL;dialog.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
+    if(GetOpenFileNameW(&dialog)){SetWindowTextW(g_app.sourceUrlEdit,path);SaveEdits();}
+    else if(CommDlgExtendedError())MessageBoxW(hwnd,L"Could not open the local hosts file picker.",APP_TITLE,MB_ICONWARNING);
     return 0;
    }
    if(id==ID_SOURCE_TYPE&&g_app.selectedSource>=0&&g_app.selectedSource<g_app.settings.sourceCount){
@@ -857,7 +897,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
    }
    if(id==1&&HIWORD(wp)==LBN_SELCHANGE){
     SaveEdits();g_app.selectedSource=(int)SendMessageW(g_app.sourceList,LB_GETCURSEL,0,0);
-    if(g_app.selectedSource>=0){HostSource*s=&g_app.settings.sources[g_app.selectedSource];SetWindowTextW(g_app.sourceNameEdit,s->name);SetWindowTextW(g_app.sourceUrlEdit,s->url);SetWindowTextW(GetDlgItem(hwnd,ID_SOURCE_TYPE),SourceTypeName(s));}
+    if(g_app.selectedSource>=0){HostSource*s=&g_app.settings.sources[g_app.selectedSource];SetWindowTextW(g_app.sourceNameEdit,s->name);SetWindowTextW(g_app.sourceUrlEdit,s->url);SetWindowTextW(GetDlgItem(hwnd,ID_SOURCE_TYPE),SourceTypeName(s));SetWindowTextW(GetDlgItem(hwnd,ID_SOURCE_LOCATION_TYPE),SourceLocationName(s));}
     UI_UpdateControls(hwnd);
     return 0;
    }

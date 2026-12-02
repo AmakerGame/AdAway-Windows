@@ -229,8 +229,58 @@ static void ParseSourceLine(const char *line, const HostSource *source, RuleSet 
     for (size_t i = 0; i < count; ++i) RuleSet_Add(blocked, tokens[i], NULL, FALSE);
 }
 
+static BOOL LoadLocalFileSource(const HostSource *source, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected, wchar_t *error, size_t cchError)
+{
+    HANDLE file = CreateFileW(source->url, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        _snwprintf_s(error, cchError, _TRUNCATE, L"Could not open the local source %s.", source->name);
+        return FALSE;
+    }
+    LARGE_INTEGER size;
+    if (!GetFileSizeEx(file, &size) || size.QuadPart < 0 || size.QuadPart > SOURCE_LIMIT) {
+        CloseHandle(file);
+        _snwprintf_s(error, cchError, _TRUNCATE, L"The local source %s is larger than 32 MB or could not be read.", source->name);
+        return FALSE;
+    }
+    size_t length = (size_t)size.QuadPart;
+    char *buffer = (char *)malloc(length + 1);
+    if (!buffer) {
+        CloseHandle(file);
+        _snwprintf_s(error, cchError, _TRUNCATE, L"Not enough memory to read %s.", source->name);
+        return FALSE;
+    }
+    size_t offset = 0;
+    BOOL ok = TRUE;
+    while (offset < length) {
+        DWORD wanted = length - offset > 1024u * 1024u ? 1024u * 1024u : (DWORD)(length - offset);
+        DWORD received = 0;
+        if (!ReadFile(file, buffer + offset, wanted, &received, NULL) || !received) { ok = FALSE; break; }
+        offset += received;
+    }
+    CloseHandle(file);
+    if (!ok) {
+        free(buffer);
+        _snwprintf_s(error, cchError, _TRUNCATE, L"Could not read the local source %s completely.", source->name);
+        return FALSE;
+    }
+    buffer[length] = '\0';
+    char *line = buffer;
+    if (length >= 3 && (unsigned char)buffer[0] == 0xEF && (unsigned char)buffer[1] == 0xBB && (unsigned char)buffer[2] == 0xBF) line += 3;
+    while (*line) {
+        char *end = strchr(line, '\n');
+        if (end) *end = '\0';
+        if (strlen(line) < LINE_LIMIT) ParseSourceLine(line, source, blocked, allowed, redirected);
+        if (!end) break;
+        line = end + 1;
+    }
+    free(buffer);
+    return TRUE;
+}
+
 static BOOL DownloadSource(const HostSource *source, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected, wchar_t *error, size_t cchError)
 {
+    if (source->localFile) return LoadLocalFileSource(source, blocked, allowed, redirected, error, cchError);
     HINTERNET session = InternetOpenW(L"AdAway for Windows", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
     if (!session) { _snwprintf_s(error, cchError, _TRUNCATE, L"Cannot initialize Windows internet services."); return FALSE; }
     DWORD timeout = 20000;
@@ -289,23 +339,45 @@ static BOOL DownloadSource(const HostSource *source, RuleSet *blocked, RuleSet *
 
 BOOL Blocklist_CheckSources(const Settings *settings, ApplyResult *result)
 {
-    HINTERNET session = InternetOpenW(L"AdAway for Windows", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
-    if (!session) {
-        _snwprintf_s(result->message, 512, _TRUNCATE, L"Cannot initialize Windows internet services.");
-        return FALSE;
-    }
-    DWORD timeout = 20000;
-    InternetSetOptionW(session, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout, sizeof(timeout));
-    InternetSetOptionW(session, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
+    HINTERNET session = NULL;
     int enabled = 0;
     for (int i = 0; i < settings->sourceCount; ++i) {
         const HostSource *source = &settings->sources[i];
         if (!source->enabled) continue;
         ++enabled;
+        if (source->localFile) {
+            HANDLE file = CreateFileW(source->url, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (file == INVALID_HANDLE_VALUE) {
+                _snwprintf_s(result->message, 512, _TRUNCATE, L"Could not open the local source %s.", source->name);
+                if (session) InternetCloseHandle(session);
+                return FALSE;
+            }
+            LARGE_INTEGER size;
+            BOOL valid = GetFileSizeEx(file, &size) && size.QuadPart >= 0 && size.QuadPart <= SOURCE_LIMIT;
+            CloseHandle(file);
+            if (!valid) {
+                _snwprintf_s(result->message, 512, _TRUNCATE, L"The local source %s is larger than 32 MB or could not be read.", source->name);
+                if (session) InternetCloseHandle(session);
+                return FALSE;
+            }
+            ++result->updatedSources;
+            continue;
+        }
         if (_wcsnicmp(source->url, L"https://", 8) != 0) {
             _snwprintf_s(result->message, 512, _TRUNCATE, L"%s does not use HTTPS.", source->name);
-            InternetCloseHandle(session);
+            if (session) InternetCloseHandle(session);
             return FALSE;
+        }
+        if (!session) {
+            session = InternetOpenW(L"AdAway for Windows", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
+            if (!session) {
+                _snwprintf_s(result->message, 512, _TRUNCATE, L"Cannot initialize Windows internet services.");
+                return FALSE;
+            }
+            DWORD timeout = 20000;
+            InternetSetOptionW(session, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout, sizeof(timeout));
+            InternetSetOptionW(session, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
         }
         HINTERNET request = InternetOpenUrlW(session, source->url, L"Accept: text/plain,*/*\r\n", (DWORD)-1L,
             INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_KEEP_CONNECTION | INTERNET_FLAG_SECURE, 0);
@@ -324,7 +396,7 @@ BOOL Blocklist_CheckSources(const Settings *settings, ApplyResult *result)
         }
         ++result->updatedSources;
     }
-    InternetCloseHandle(session);
+    if (session) InternetCloseHandle(session);
     if (!enabled) {
         _snwprintf_s(result->message, 512, _TRUNCATE, L"No hosts sources are enabled.");
         return FALSE;
@@ -406,7 +478,7 @@ BOOL Blocklist_Build(const Settings *settings, RuleSet *blocked, RuleSet *allowe
         const HostSource *source = &settings->sources[i];
         if (!source->enabled) continue;
         ++enabled;
-        if (_wcsnicmp(source->url, L"https://", 8) != 0) {
+        if (!source->localFile && _wcsnicmp(source->url, L"https://", 8) != 0) {
             _snwprintf_s(result->message, 512, _TRUNCATE, L"Only HTTPS blocklist sources are supported.");
             WSACleanup(); return FALSE;
         }

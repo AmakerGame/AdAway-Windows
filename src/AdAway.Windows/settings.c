@@ -111,6 +111,8 @@ static void Settings_LoadInternal(Settings *settings, const wchar_t *folder)
             settings->sources[i].allowList = GetPrivateProfileIntW(L"Sources", key, 0, settings->settingsPath) != 0;
             _snwprintf_s(key, 64, _TRUNCATE, L"Source%dRedirect", i);
             settings->sources[i].redirectList = GetPrivateProfileIntW(L"Sources", key, 0, settings->settingsPath) != 0;
+            _snwprintf_s(key, 64, _TRUNCATE, L"Source%dFile", i);
+            settings->sources[i].localFile = GetPrivateProfileIntW(L"Sources", key, 0, settings->settingsPath) != 0;
         }
     }
     Settings_LoadRuleFiles(settings);
@@ -154,6 +156,8 @@ void Settings_Save(Settings *settings)
         WritePrivateProfileStringW(L"Sources", key, source->allowList ? L"1" : L"0", settings->settingsPath);
         _snwprintf_s(key, 64, _TRUNCATE, L"Source%dRedirect", i);
         WritePrivateProfileStringW(L"Sources", key, source->redirectList ? L"1" : L"0", settings->settingsPath);
+        _snwprintf_s(key, 64, _TRUNCATE, L"Source%dFile", i);
+        WritePrivateProfileStringW(L"Sources", key, source->localFile ? L"1" : L"0", settings->settingsPath);
     }
     (void)value;
 }

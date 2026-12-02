@@ -52,6 +52,8 @@
 #define ID_SUPPORT_SPONSOR 1045
 #define ID_RULE_COPY 1046
 #define ID_UPDATE_ON_START 1047
+#define ID_SOURCE_LOCATION_TYPE 1048
+#define ID_SOURCE_BROWSE 1049
 #define WM_APP_STARTUP_CHECK (WM_APP + 2)
 #define MAX_VISIBLE_RULES 32768
 
@@ -61,6 +63,7 @@ typedef struct HostSource {
     BOOL enabled;
     BOOL allowList;
     BOOL redirectList;
+    BOOL localFile;
 } HostSource;
 
 typedef enum AdBlockMethod {
