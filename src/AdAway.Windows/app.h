@@ -86,6 +86,9 @@ typedef struct Settings {
     wchar_t sourceBlockedPath[MAX_PATH];
     wchar_t sourceAllowedPath[MAX_PATH];
     wchar_t sourceRedirectedPath[MAX_PATH];
+    wchar_t sourceDisabledBlockedPath[MAX_PATH];
+    wchar_t sourceDisabledAllowedPath[MAX_PATH];
+    wchar_t sourceDisabledRedirectedPath[MAX_PATH];
     wchar_t backupPath[MAX_PATH];
     AdBlockMethod method;
     BOOL configurationDirty;
@@ -96,12 +99,16 @@ typedef struct Settings {
     wchar_t allowedText[MAX_RULE_TEXT];
     wchar_t blockedText[MAX_RULE_TEXT];
     wchar_t redirectedText[MAX_RULE_TEXT];
+    wchar_t sourceDisabledBlockedText[MAX_RULE_TEXT];
+    wchar_t sourceDisabledAllowedText[MAX_RULE_TEXT];
+    wchar_t sourceDisabledRedirectedText[MAX_RULE_TEXT];
 } Settings;
 
 typedef struct Rule {
     char *domain;
     char target[IP_CAP];
     BOOL wildcard;
+    BOOL enabled;
 } Rule;
 
 typedef struct RuleSet {

@@ -78,6 +78,7 @@ static wchar_t g_sourceVisibleLines[SOURCE_PAGE_SIZE][512];
 static int g_sourceVisibleCount;
 static int g_ruleLineCount;
 static int g_ruleVisibleCount;
+static void TrimRule(wchar_t *text);
 
 static wchar_t *CurrentRuleText(void)
 {
@@ -90,6 +91,24 @@ static const wchar_t *CurrentSourceRulePath(void)
  if(g_app.selectedRuleType==1)return g_app.settings.sourceAllowedPath;
  if(g_app.selectedRuleType==2)return g_app.settings.sourceRedirectedPath;
  return g_app.settings.sourceBlockedPath;
+}
+static wchar_t *CurrentDisabledSourceText(void)
+{
+ if(g_app.selectedRuleType==1)return g_app.settings.sourceDisabledAllowedText;
+ if(g_app.selectedRuleType==2)return g_app.settings.sourceDisabledRedirectedText;
+ return g_app.settings.sourceDisabledBlockedText;
+}
+static BOOL IsSourceRuleDisabled(const wchar_t *rule)
+{
+ wchar_t *text=CurrentDisabledSourceText();size_t length=wcsnlen_s(text,MAX_RULE_TEXT);int begin=0;
+ while((size_t)begin<length){
+  int end=begin;while((size_t)end<length&&text[end]!=L'\n')end++;
+  wchar_t line[512];size_t count=(size_t)(end-begin);if(count>=_countof(line))count=_countof(line)-1;
+  memcpy(line,text+begin,count*sizeof(wchar_t));line[count]=L'\0';TrimRule(line);
+  if(line[0]&&wcscmp(line,rule)==0)return TRUE;
+  begin=end+1;
+ }
+ return FALSE;
 }
 static const wchar_t *SourceTypeName(const HostSource *source)
 {
@@ -149,7 +168,7 @@ static void RebuildRuleList(HWND hwnd)
     if(matched>=pageStart&&g_sourceVisibleCount<SOURCE_PAGE_SIZE&&g_ruleVisibleCount<MAX_VISIBLE_RULES){
      int sourceIndex=g_sourceVisibleCount++;
      wcsncpy_s(g_sourceVisibleLines[sourceIndex],_countof(g_sourceVisibleLines[sourceIndex]),line,_TRUNCATE);
-     wchar_t row[560];_snwprintf_s(row,_countof(row),_TRUNCATE,L"[source]  %s",line);
+     wchar_t row[560];_snwprintf_s(row,_countof(row),_TRUNCATE,IsSourceRuleDisabled(line)?L"○ [source disabled]  %s":L"● [source]  %s",line);
      int visible=(int)SendMessageW(g_app.ruleList,LB_ADDSTRING,0,(LPARAM)row);
      if(visible!=LB_ERR&&visible!=LB_ERRSPACE){g_ruleVisibleFromSource[g_ruleVisibleCount]=TRUE;g_ruleVisibleSourceMap[g_ruleVisibleCount]=sourceIndex;g_ruleVisibleMap[g_ruleVisibleCount++]=-1;}
     }
@@ -190,6 +209,32 @@ static BOOL GetSelectedRuleLine(wchar_t *out,size_t cch,BOOL *disabled)
  if(*disabled)memmove(out,out+prefixLength,(wcslen(out+prefixLength)+1)*sizeof(wchar_t));
  return TRUE;
 }
+static BOOL ToggleSourceRule(HWND hwnd)
+{
+ wchar_t rule[512];BOOL ignored=FALSE;
+ if(!GetSelectedRuleLine(rule,_countof(rule),&ignored)||!g_app.selectedSourceRule)return FALSE;
+ wchar_t *text=CurrentDisabledSourceText();size_t length=wcsnlen_s(text,MAX_RULE_TEXT),position=0;int begin=0;BOOL found=FALSE;
+ BOOL enable=IsSourceRuleDisabled(rule);wchar_t output[MAX_RULE_TEXT];
+ while((size_t)begin<length){
+  int end=begin;while((size_t)end<length&&text[end]!=L'\n')end++;
+  int after=end+((size_t)end<length?1:0);wchar_t line[512];size_t count=(size_t)(end-begin);if(count>=_countof(line))count=_countof(line)-1;
+  memcpy(line,text+begin,count*sizeof(wchar_t));line[count]=L'\0';TrimRule(line);
+  if(wcscmp(line,rule)==0){found=TRUE;}
+  else{size_t keep=(size_t)(after-begin);if(position+keep>=MAX_RULE_TEXT){MessageBoxW(hwnd,L"The disabled source rule list is full.",APP_TITLE,MB_ICONWARNING);return FALSE;}memcpy(output+position,text+begin,keep*sizeof(wchar_t));position+=keep;}
+  begin=after;
+ }
+ if(!enable&&!found){
+  size_t ruleLength=wcslen(rule);
+  if(position&&output[position-1]!=L'\n'){if(position+2>=MAX_RULE_TEXT){MessageBoxW(hwnd,L"The disabled source rule list is full.",APP_TITLE,MB_ICONWARNING);return FALSE;}output[position++]=L'\r';output[position++]=L'\n';}
+  if(position+ruleLength+3>=MAX_RULE_TEXT){MessageBoxW(hwnd,L"The disabled source rule list is full.",APP_TITLE,MB_ICONWARNING);return FALSE;}
+  memcpy(output+position,rule,ruleLength*sizeof(wchar_t));position+=ruleLength;output[position++]=L'\r';output[position++]=L'\n';
+ }
+ output[position]=L'\0';wcsncpy_s(text,MAX_RULE_TEXT,output,_TRUNCATE);
+ Settings_SaveRuleFiles(&g_app.settings);g_app.configurationDirty=TRUE;g_app.settings.configurationDirty=TRUE;Settings_Save(&g_app.settings);
+ wcscpy_s(g_app.status,256,enable?L"Source rule enabled; apply protection to update Windows.":L"Source rule disabled; apply protection to update Windows.");
+ RebuildRuleList(hwnd);UI_UpdateControls(hwnd);InvalidateRect(hwnd,NULL,TRUE);
+ return TRUE;
+}
 static void LoadSelectedRule(HWND hwnd)
 {
  wchar_t line[512],domain[DOMAIN_CAP]=L"",target[IP_CAP]=L"";BOOL disabled=FALSE;
@@ -214,9 +259,28 @@ static void CopySelectedRule(HWND hwnd)
  EmptyClipboard();HGLOBAL previous=SetClipboardData(CF_UNICODETEXT,memory);CloseClipboard();
  if(!previous){GlobalFree(memory);MessageBoxW(hwnd,L"Could not copy this rule.",APP_TITLE,MB_ICONWARNING);}
 }
+static void SaveSourceRuleOverride(HWND hwnd)
+{
+ wchar_t original[512],domain[DOMAIN_CAP],target[IP_CAP],replacement[DOMAIN_CAP+IP_CAP+40];BOOL ignored=FALSE;
+ if(!GetSelectedRuleLine(original,_countof(original),&ignored))return;
+ GetWindowTextW(g_app.ruleDomainEdit,domain,DOMAIN_CAP);GetWindowTextW(g_app.ruleTargetEdit,target,IP_CAP);TrimRule(domain);TrimRule(target);
+ if(!RuleDomainValid(domain,g_app.selectedRuleType==1)||(g_app.selectedRuleType==2&&!RuleIpValid(target))){MessageBoxW(hwnd,g_app.selectedRuleType==2?L"Enter a valid domain and IP address.":L"Enter a valid domain name.",APP_TITLE,MB_ICONWARNING);return;}
+ if(g_app.selectedRuleType==2)_snwprintf_s(replacement,_countof(replacement),_TRUNCATE,L"%s %s",target,domain);else wcsncpy_s(replacement,_countof(replacement),domain,_TRUNCATE);
+ wchar_t *text=CurrentRuleText();size_t length=wcsnlen_s(text,MAX_RULE_TEXT),addLength=wcslen(replacement);
+ size_t separator=(length&&text[length-1]!=L'\n')?2:0;
+ if(length+separator+addLength+3>=MAX_RULE_TEXT){MessageBoxW(hwnd,L"This list has reached its storage limit.",APP_TITLE,MB_ICONWARNING);return;}
+ if(!IsSourceRuleDisabled(original)&&!ToggleSourceRule(hwnd))return;
+ size_t position=length;if(separator){text[position++]=L'\r';text[position++]=L'\n';}
+ memcpy(text+position,replacement,addLength*sizeof(wchar_t));position+=addLength;text[position++]=L'\r';text[position++]=L'\n';text[position]=L'\0';
+ Settings_SaveRuleFiles(&g_app.settings);g_app.configurationDirty=TRUE;g_app.settings.configurationDirty=TRUE;Settings_Save(&g_app.settings);
+ wcscpy_s(g_app.status,256,L"Saved as a custom rule; apply protection to update Windows.");
+ RebuildRuleList(hwnd);UI_UpdateControls(hwnd);InvalidateRect(hwnd,NULL,TRUE);
+}
 static void ReplaceSelectedRule(HWND hwnd,int action)
 {
- if(g_app.selectedSourceRule&&action!=0){MessageBoxW(hwnd,L"Rules from downloaded sources are read-only here. Use Add rule to create a custom copy.",APP_TITLE,MB_ICONINFORMATION);return;}
+ if(g_app.selectedSourceRule&&action==1){SaveSourceRuleOverride(hwnd);return;}
+ if(g_app.selectedSourceRule&&action==2){wchar_t original[512];BOOL ignored=FALSE;if(GetSelectedRuleLine(original,_countof(original),&ignored)&&!IsSourceRuleDisabled(original))ToggleSourceRule(hwnd);return;}
+ if(g_app.selectedSourceRule&&action!=0){MessageBoxW(hwnd,L"Use the source rule controls or save it as a custom override.",APP_TITLE,MB_ICONINFORMATION);return;}
  BOOL preserveDisabled=(action==1);
  wchar_t *text=CurrentRuleText();size_t length=wcsnlen_s(text,MAX_RULE_TEXT);
  int visible=(int)SendMessageW(g_app.ruleList,LB_GETCURSEL,0,0);int selectedLine=-1;
@@ -443,11 +507,20 @@ void UI_UpdateControls(HWND hwnd)
  if(g_app.page==PAGE_RULES&&IsWindow(g_app.ruleList)){
   int selected=(int)SendMessageW(g_app.ruleList,LB_GETCURSEL,0,0);
   BOOL enabled=selected!=LB_ERR;
+  BOOL sourceSelected=enabled&&selected<g_ruleVisibleCount&&g_ruleVisibleFromSource[selected];
+  g_app.selectedSourceRule=sourceSelected;
   BOOL customEnabled=enabled&&!g_app.selectedSourceRule;
-  EnableWindow(GetDlgItem(hwnd,ID_RULE_SAVE),customEnabled);
-  EnableWindow(GetDlgItem(hwnd,ID_RULE_TOGGLE),customEnabled);
-  EnableWindow(GetDlgItem(hwnd,ID_RULE_DELETE),customEnabled);
+  BOOL sourceDisabled=sourceSelected&&IsSourceRuleDisabled(g_sourceVisibleLines[g_ruleVisibleSourceMap[selected]]);
+  EnableWindow(GetDlgItem(hwnd,ID_RULE_SAVE),enabled);
+  EnableWindow(GetDlgItem(hwnd,ID_RULE_TOGGLE),enabled);
+  EnableWindow(GetDlgItem(hwnd,ID_RULE_DELETE),customEnabled||(sourceSelected&&!sourceDisabled));
   EnableWindow(GetDlgItem(hwnd,ID_RULE_COPY),enabled);
+  SetWindowTextW(GetDlgItem(hwnd,ID_RULE_SAVE),sourceSelected?L"Save as custom override":L"Save selected");
+  SetWindowTextW(GetDlgItem(hwnd,ID_RULE_DELETE),sourceSelected?L"Remove source rule":L"Delete");
+  if(sourceSelected){
+   int index=g_ruleVisibleSourceMap[selected];
+   SetWindowTextW(GetDlgItem(hwnd,ID_RULE_TOGGLE),IsSourceRuleDisabled(g_sourceVisibleLines[index])?L"Enable source rule":L"Disable source rule");
+  }else SetWindowTextW(GetDlgItem(hwnd,ID_RULE_TOGGLE),L"Enable / disable");
   EnableWindow(GetDlgItem(hwnd,ID_RULE_SOURCE_TOGGLE),g_app.sourceRulesAvailable);
   EnableWindow(GetDlgItem(hwnd,ID_RULE_SOURCE_PREVIOUS),g_app.includeSourceRules&&g_app.sourceRulesAvailable&&g_app.sourceRulePage>0);
   EnableWindow(GetDlgItem(hwnd,ID_RULE_SOURCE_NEXT),g_app.includeSourceRules&&g_app.sourceRulesAvailable&&g_app.sourceRulePage+1<g_app.sourceRulePageCount);
@@ -892,8 +965,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
    if(g_app.page==PAGE_RULES&&id==ID_RULE_LIST&&HIWORD(wp)==LBN_SELCHANGE){LoadSelectedRule(hwnd);return 0;}
    if(g_app.page==PAGE_RULES&&id==ID_RULE_ADD){size_t before=wcsnlen_s(CurrentRuleText(),MAX_RULE_TEXT);ReplaceSelectedRule(hwnd,0);if(wcsnlen_s(CurrentRuleText(),MAX_RULE_TEXT)>before&&g_ruleVisibleCount){SendMessageW(g_app.ruleList,LB_SETCURSEL,g_ruleVisibleCount-1,0);LoadSelectedRule(hwnd);UI_UpdateControls(hwnd);}return 0;}
    if(g_app.page==PAGE_RULES&&id==ID_RULE_SAVE){ReplaceSelectedRule(hwnd,1);return 0;}
-   if(g_app.page==PAGE_RULES&&id==ID_RULE_DELETE){if(SendMessageW(g_app.ruleList,LB_GETCURSEL,0,0)==LB_ERR)return 0;if(MessageBoxW(hwnd,L"Delete the selected custom rule?",APP_TITLE,MB_YESNO|MB_ICONQUESTION)==IDYES)ReplaceSelectedRule(hwnd,2);return 0;}
-   if(g_app.page==PAGE_RULES&&id==ID_RULE_TOGGLE){ReplaceSelectedRule(hwnd,3);return 0;}
+   if(g_app.page==PAGE_RULES&&id==ID_RULE_DELETE){if(SendMessageW(g_app.ruleList,LB_GETCURSEL,0,0)==LB_ERR)return 0;if(MessageBoxW(hwnd,g_app.selectedSourceRule?L"Remove this source rule from the active configuration?":L"Delete the selected custom rule?",APP_TITLE,MB_YESNO|MB_ICONQUESTION)==IDYES)ReplaceSelectedRule(hwnd,2);return 0;}
+   if(g_app.page==PAGE_RULES&&id==ID_RULE_TOGGLE){if(g_app.selectedSourceRule)ToggleSourceRule(hwnd);else ReplaceSelectedRule(hwnd,3);return 0;}
    if(g_app.page==PAGE_RULES&&id==ID_RULE_COPY){CopySelectedRule(hwnd);return 0;}
    if(g_app.page==PAGE_HELP&&id==ID_HELP_FAQ){g_app.helpTab=0;UpdatePageText();InvalidateRect(hwnd,NULL,TRUE);return 0;}
    if(g_app.page==PAGE_HELP&&id==ID_HELP_PROBLEMS){g_app.helpTab=1;UpdatePageText();InvalidateRect(hwnd,NULL,TRUE);return 0;}

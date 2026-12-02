@@ -19,9 +19,9 @@ Download the latest archives from the [Actions builds](https://github.com/Amaker
 - Downloads HTTPS host lists, including the official AdAway list.
 - Imports hosts lists from local files as well as HTTPS URLs.
 - Can check enabled HTTPS and local-file sources on startup, then separately download and apply their lists.
-- Shows applied rules from host sources in paged searchable lists and keeps custom blocked, allowed, and redirected rules separately editable, including add, edit, enable/disable, delete, and copy actions.
+- Shows applied source rules in paged searchable lists, with per-rule enable/disable, and keeps custom blocked, allowed, and redirected rules separately editable, including add, edit, enable/disable, delete, and copy actions.
 - Adds, edits, removes, enables, disables, and classifies host sources as URL or local file and as block, allow, or redirect lists.
-- Backs up and restores source settings and all three custom lists.
+- Backs up and restores source settings, custom lists, and disabled-source-rule overrides.
 - Saves the original hosts file before the first change.
 - Restores the saved hosts file and refreshes the DNS cache.
 - Keeps its changes in a marked section of the hosts file.

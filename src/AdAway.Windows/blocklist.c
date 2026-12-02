@@ -107,6 +107,14 @@ static const Rule *FindRule(const RuleSet *set, const char *domain)
     return found ? &set->items[set->slots[slot] - 1] : NULL;
 }
 
+static Rule *FindMutableRule(RuleSet *set, const char *domain)
+{
+    if (!set->slotCount) return NULL;
+    BOOL found = FALSE;
+    size_t slot = FindSlot(set, domain, &found);
+    return found ? &set->items[set->slots[slot] - 1] : NULL;
+}
+
 BOOL RuleSet_Add(RuleSet *set, const char *input, const char *target, BOOL allowWildcard)
 {
     char domain[DOMAIN_CAP];
@@ -118,6 +126,7 @@ BOOL RuleSet_Add(RuleSet *set, const char *input, const char *target, BOOL allow
     size_t slot = FindSlot(set, domain, &found);
     if (found) {
         Rule *entry = &set->items[set->slots[slot] - 1];
+        entry->enabled = TRUE;
         if (wildcard) entry->wildcard = TRUE;
         if (target && *target) strncpy_s(entry->target, IP_CAP, target, _TRUNCATE);
         return TRUE;
@@ -137,6 +146,7 @@ BOOL RuleSet_Add(RuleSet *set, const char *input, const char *target, BOOL allow
     item->domain = copy;
     item->target[0] = '\0';
     item->wildcard = wildcard;
+    item->enabled = TRUE;
     if (target && *target) strncpy_s(item->target, IP_CAP, target, _TRUNCATE);
     set->slots[slot] = ++set->count;
     return TRUE;
@@ -146,20 +156,22 @@ BOOL RuleSet_Contains(const RuleSet *set, const char *input)
 {
     char domain[DOMAIN_CAP];
     if (!NormalizeDomain(input, domain, sizeof(domain), TRUE, NULL)) return FALSE;
-    return FindRule(set, domain) != NULL;
+    const Rule *rule = FindRule(set, domain);
+    return rule != NULL && rule->enabled;
 }
 
 BOOL RuleSet_IsAllowed(const RuleSet *set, const char *input)
 {
     char domain[DOMAIN_CAP];
     if (!NormalizeDomain(input, domain, sizeof(domain), FALSE, NULL)) return FALSE;
-    if (FindRule(set, domain)) return TRUE;
+    const Rule *exact = FindRule(set, domain);
+    if (exact && exact->enabled) return TRUE;
 
     /* A wildcard exception only needs one hash lookup per hostname label.
        The old full-list scan made large allow lists quadratic. */
     for (const char *dot = strchr(domain, '.'); dot; dot = strchr(dot + 1, '.')) {
         const Rule *rule = FindRule(set, dot + 1);
-        if (rule && rule->wildcard) return TRUE;
+        if (rule && rule->enabled && rule->wildcard) return TRUE;
     }
     return FALSE;
 }
@@ -518,6 +530,17 @@ static void ParseCustomRedirectText(const wchar_t *text, RuleSet *redirected)
     }
 }
 
+static void DisableMatchingRules(RuleSet *rules, const RuleSet *disabled)
+{
+    for (size_t i = 0; i < disabled->count; ++i) {
+        const Rule *item = &disabled->items[i];
+        Rule *rule = FindMutableRule(rules, item->domain);
+        if (!rule || rule->wildcard != item->wildcard) continue;
+        if (item->target[0] && _stricmp(item->target, rule->target) != 0) continue;
+        rule->enabled = FALSE;
+    }
+}
+
 BOOL Blocklist_Build(const Settings *settings, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected,
     RuleSet *sourceBlocked, RuleSet *sourceAllowed, RuleSet *sourceRedirected, ApplyResult *result)
 {
@@ -540,6 +563,20 @@ BOOL Blocklist_Build(const Settings *settings, RuleSet *blocked, RuleSet *allowe
         _snwprintf_s(result->message,512,_TRUNCATE,L"Not enough memory to prepare the source lists.");
         WSACleanup(); return FALSE;
     }
+    RuleSet disabledBlocked,disabledAllowed,disabledRedirected,dummy;
+    RuleSet_Init(&disabledBlocked);RuleSet_Init(&disabledAllowed);RuleSet_Init(&disabledRedirected);RuleSet_Init(&dummy);
+    ParseCustomText(settings->sourceDisabledBlockedText,FALSE,&disabledBlocked,&dummy);
+    ParseCustomText(settings->sourceDisabledAllowedText,TRUE,&dummy,&disabledAllowed);
+    ParseCustomRedirectText(settings->sourceDisabledRedirectedText,&disabledRedirected);
+    if (g_ruleAddFailed) {
+        RuleSet_Free(&disabledBlocked);RuleSet_Free(&disabledAllowed);RuleSet_Free(&disabledRedirected);RuleSet_Free(&dummy);
+        _snwprintf_s(result->message,512,_TRUNCATE,L"Not enough memory to read disabled source rules.");
+        WSACleanup(); return FALSE;
+    }
+    DisableMatchingRules(blocked,&disabledBlocked);
+    DisableMatchingRules(allowed,&disabledAllowed);
+    DisableMatchingRules(redirected,&disabledRedirected);
+    RuleSet_Free(&disabledBlocked);RuleSet_Free(&disabledAllowed);RuleSet_Free(&disabledRedirected);RuleSet_Free(&dummy);
     ParseCustomText(settings->allowedText, TRUE, blocked, allowed);
     ParseCustomText(settings->blockedText, FALSE, blocked, allowed);
     ParseCustomRedirectText(settings->redirectedText, redirected);
@@ -551,13 +588,13 @@ BOOL Blocklist_Build(const Settings *settings, RuleSet *blocked, RuleSet *allowe
     RuleSet_Sort(sourceBlocked); RuleSet_Sort(sourceAllowed); RuleSet_Sort(sourceRedirected);
     RuleSet_Sort(blocked); RuleSet_Sort(allowed); RuleSet_Sort(redirected);
     if (g_ruleAddFailed) { _snwprintf_s(result->message,512,_TRUNCATE,L"The blocklists exceed available memory or the maximum rule limit."); WSACleanup(); return FALSE; }
-    result->allowedCount = allowed->count;
+    for (size_t i = 0; i < allowed->count; ++i) if (allowed->items[i].enabled) ++result->allowedCount;
     for (size_t i = 0; i < blocked->count; ++i) {
-        if (!RuleSet_IsAllowed(allowed, blocked->items[i].domain)) ++result->blockedCount;
+        if (blocked->items[i].enabled&&!RuleSet_IsAllowed(allowed, blocked->items[i].domain)) ++result->blockedCount;
     }
     for (size_t i = 0; i < redirected->count; ++i) {
         const char *domain = redirected->items[i].domain;
-        if (!RuleSet_IsAllowed(allowed, domain) && !RuleSet_Contains(blocked, domain)) ++result->redirectedCount;
+        if (redirected->items[i].enabled&&!RuleSet_IsAllowed(allowed, domain) && !RuleSet_Contains(blocked, domain)) ++result->redirectedCount;
     }
     WSACleanup();
     return TRUE;

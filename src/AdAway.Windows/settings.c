@@ -84,6 +84,9 @@ static void Settings_LoadInternal(Settings *settings, const wchar_t *folder)
     SetPath(settings->sourceBlockedPath, MAX_PATH, appFolder, L"sources-blocked.txt");
     SetPath(settings->sourceAllowedPath, MAX_PATH, appFolder, L"sources-allowed.txt");
     SetPath(settings->sourceRedirectedPath, MAX_PATH, appFolder, L"sources-redirected.txt");
+    SetPath(settings->sourceDisabledBlockedPath, MAX_PATH, appFolder, L"sources-disabled-blocked.txt");
+    SetPath(settings->sourceDisabledAllowedPath, MAX_PATH, appFolder, L"sources-disabled-allowed.txt");
+    SetPath(settings->sourceDisabledRedirectedPath, MAX_PATH, appFolder, L"sources-disabled-redirected.txt");
     SetPath(settings->backupPath, MAX_PATH, appFolder, L"hosts.original.bak");
 
     BOOL initialized = GetPrivateProfileIntW(L"Application", L"Initialized", 0, settings->settingsPath) != 0;
@@ -170,6 +173,9 @@ void Settings_SaveRuleFiles(Settings *settings)
     WriteUtf8Text(settings->allowPath, settings->allowedText);
     WriteUtf8Text(settings->blockPath, settings->blockedText);
     WriteUtf8Text(settings->redirectPath, settings->redirectedText);
+    WriteUtf8Text(settings->sourceDisabledBlockedPath, settings->sourceDisabledBlockedText);
+    WriteUtf8Text(settings->sourceDisabledAllowedPath, settings->sourceDisabledAllowedText);
+    WriteUtf8Text(settings->sourceDisabledRedirectedPath, settings->sourceDisabledRedirectedText);
 }
 
 void Settings_LoadRuleFiles(Settings *settings)
@@ -177,7 +183,13 @@ void Settings_LoadRuleFiles(Settings *settings)
     settings->allowedText[0] = L'\0';
     settings->blockedText[0] = L'\0';
     settings->redirectedText[0] = L'\0';
+    settings->sourceDisabledBlockedText[0] = L'\0';
+    settings->sourceDisabledAllowedText[0] = L'\0';
+    settings->sourceDisabledRedirectedText[0] = L'\0';
     ReadUtf8Text(settings->allowPath, settings->allowedText, MAX_RULE_TEXT);
     ReadUtf8Text(settings->blockPath, settings->blockedText, MAX_RULE_TEXT);
     ReadUtf8Text(settings->redirectPath, settings->redirectedText, MAX_RULE_TEXT);
+    ReadUtf8Text(settings->sourceDisabledBlockedPath, settings->sourceDisabledBlockedText, MAX_RULE_TEXT);
+    ReadUtf8Text(settings->sourceDisabledAllowedPath, settings->sourceDisabledAllowedText, MAX_RULE_TEXT);
+    ReadUtf8Text(settings->sourceDisabledRedirectedPath, settings->sourceDisabledRedirectedText, MAX_RULE_TEXT);
 }

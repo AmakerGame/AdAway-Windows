@@ -3,7 +3,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#define BACKUP_HEADER "ADAWAY-WINDOWS-BACKUP-1\r\n"
+#define BACKUP_HEADER_V1 "ADAWAY-WINDOWS-BACKUP-1\r\n"
+#define BACKUP_HEADER_V2 "ADAWAY-WINDOWS-BACKUP-2\r\n"
+#define BACKUP_ENTRY_COUNT 7
+#define BACKUP_V1_ENTRY_COUNT 4
 #define BACKUP_FILE_LIMIT (2u * 1024u * 1024u)
 
 typedef struct BackupEntry {
@@ -16,12 +19,15 @@ static void SetMessage(wchar_t *message, size_t cchMessage, const wchar_t *text)
     if (message && cchMessage) wcsncpy_s(message, cchMessage, text, _TRUNCATE);
 }
 
-static void Entries(const Settings *settings, BackupEntry entries[4])
+static void Entries(const Settings *settings, BackupEntry entries[BACKUP_ENTRY_COUNT])
 {
     entries[0] = (BackupEntry){ "settings.ini", settings->settingsPath };
     entries[1] = (BackupEntry){ "allowed.txt", settings->allowPath };
     entries[2] = (BackupEntry){ "blocked.txt", settings->blockPath };
     entries[3] = (BackupEntry){ "redirected.txt", settings->redirectPath };
+    entries[4] = (BackupEntry){ "sources-disabled-blocked.txt", settings->sourceDisabledBlockedPath };
+    entries[5] = (BackupEntry){ "sources-disabled-allowed.txt", settings->sourceDisabledAllowedPath };
+    entries[6] = (BackupEntry){ "sources-disabled-redirected.txt", settings->sourceDisabledRedirectedPath };
 }
 
 static BOOL WriteAll(HANDLE file, const void *data, size_t length)
@@ -94,9 +100,9 @@ BOOL Backup_Export(HWND owner, const Settings *settings, wchar_t *message, size_
     }
     HANDLE archive = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (archive == INVALID_HANDLE_VALUE) { SetMessage(message, cchMessage, L"Could not create the backup file."); return FALSE; }
-    BackupEntry entries[4]; Entries(settings, entries);
-    BOOL ok = WriteAll(archive, BACKUP_HEADER, sizeof(BACKUP_HEADER) - 1);
-    for (int i = 0; ok && i < 4; ++i) ok = WriteEntry(archive, &entries[i]);
+    BackupEntry entries[BACKUP_ENTRY_COUNT]; Entries(settings, entries);
+    BOOL ok = WriteAll(archive, BACKUP_HEADER_V2, sizeof(BACKUP_HEADER_V2) - 1);
+    for (int i = 0; ok && i < BACKUP_ENTRY_COUNT; ++i) ok = WriteEntry(archive, &entries[i]);
     if (ok) ok = FlushFileBuffers(archive);
     CloseHandle(archive);
     if (!ok) { DeleteFileW(path); SetMessage(message, cchMessage, L"Could not finish writing the backup. The incomplete file was removed."); return FALSE; }
@@ -104,9 +110,9 @@ BOOL Backup_Export(HWND owner, const Settings *settings, wchar_t *message, size_
     return TRUE;
 }
 
-static int FindEntry(const BackupEntry entries[4], const char *name, DWORD length)
+static int FindEntry(const BackupEntry entries[BACKUP_ENTRY_COUNT], const char *name, DWORD length)
 {
-    for (int i = 0; i < 4; ++i) if (strlen(entries[i].name) == length && memcmp(entries[i].name, name, length) == 0) return i;
+    for (int i = 0; i < BACKUP_ENTRY_COUNT; ++i) if (strlen(entries[i].name) == length && memcmp(entries[i].name, name, length) == 0) return i;
     return -1;
 }
 
@@ -124,15 +130,19 @@ BOOL Backup_Import(HWND owner, Settings *settings, wchar_t *message, size_t cchM
         if (CommDlgExtendedError()) SetMessage(message, cchMessage, L"Could not open the backup file dialog.");
         return FALSE;
     }
-    BackupEntry entries[4]; Entries(settings, entries);
+    BackupEntry entries[BACKUP_ENTRY_COUNT]; Entries(settings, entries);
     HANDLE archive = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (archive == INVALID_HANDLE_VALUE) { SetMessage(message, cchMessage, L"Could not open this backup file."); return FALSE; }
-    char header[sizeof(BACKUP_HEADER) - 1];
-    BOOL ok = ReadAll(archive, header, sizeof(header)) && memcmp(header, BACKUP_HEADER, sizeof(header)) == 0;
-    wchar_t tempPaths[4][MAX_PATH];
-    BOOL seen[4] = { FALSE, FALSE, FALSE, FALSE };
-    for (int i = 0; i < 4; ++i) _snwprintf_s(tempPaths[i], MAX_PATH, _TRUNCATE, L"%s\\.adaway-import-%d.tmp", settings->appData, i);
-    for (int record = 0; ok && record < 4; ++record) {
+    char header[sizeof(BACKUP_HEADER_V2) - 1];
+    BOOL headerRead = ReadAll(archive, header, sizeof(header));
+    BOOL isV2 = headerRead && memcmp(header, BACKUP_HEADER_V2, sizeof(header)) == 0;
+    BOOL isV1 = headerRead && memcmp(header, BACKUP_HEADER_V1, sizeof(header)) == 0;
+    BOOL ok = isV1 || isV2;
+    int entryCount = isV2 ? BACKUP_ENTRY_COUNT : BACKUP_V1_ENTRY_COUNT;
+    wchar_t tempPaths[BACKUP_ENTRY_COUNT][MAX_PATH];
+    BOOL seen[BACKUP_ENTRY_COUNT] = { FALSE };
+    for (int i = 0; i < BACKUP_ENTRY_COUNT; ++i) _snwprintf_s(tempPaths[i], MAX_PATH, _TRUNCATE, L"%s\\.adaway-import-%d.tmp", settings->appData, i);
+    for (int record = 0; ok && record < entryCount; ++record) {
         DWORD nameLength = 0;
         ULONGLONG size = 0;
         char name[64] = {0};
@@ -154,28 +164,35 @@ BOOL Backup_Import(HWND owner, Settings *settings, wchar_t *message, size_t cchM
         CloseHandle(temp);
     }
     CloseHandle(archive);
-    for (int i = 0; i < 4; ++i) if (!seen[i]) ok = FALSE;
+    for (int i = 0; i < entryCount; ++i) if (!seen[i]) ok = FALSE;
+    if (ok && isV1) {
+        for (int i = BACKUP_V1_ENTRY_COUNT; i < BACKUP_ENTRY_COUNT; ++i) {
+            HANDLE empty = CreateFileW(tempPaths[i], GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (empty == INVALID_HANDLE_VALUE) { ok = FALSE; break; }
+            CloseHandle(empty);seen[i] = TRUE;
+        }
+    }
     if (!ok) {
-        for (int i = 0; i < 4; ++i) DeleteFileW(tempPaths[i]);
+        for (int i = 0; i < BACKUP_ENTRY_COUNT; ++i) DeleteFileW(tempPaths[i]);
         SetMessage(message, cchMessage, L"This file is incomplete or is not a valid AdAway backup.");
         return FALSE;
     }
 
-    wchar_t oldPaths[4][MAX_PATH];
-    BOOL existed[4] = { FALSE, FALSE, FALSE, FALSE };
-    BOOL installed[4] = { FALSE, FALSE, FALSE, FALSE };
-    for (int i = 0; i < 4; ++i) {
+    wchar_t oldPaths[BACKUP_ENTRY_COUNT][MAX_PATH];
+    BOOL existed[BACKUP_ENTRY_COUNT] = { FALSE };
+    BOOL installed[BACKUP_ENTRY_COUNT] = { FALSE };
+    for (int i = 0; i < BACKUP_ENTRY_COUNT; ++i) {
         _snwprintf_s(oldPaths[i], MAX_PATH, _TRUNCATE, L"%s\\.adaway-before-import-%d.tmp", settings->appData, i);
         DeleteFileW(oldPaths[i]);
         existed[i] = GetFileAttributesW(entries[i].path) != INVALID_FILE_ATTRIBUTES;
         if (existed[i] && !CopyFileW(entries[i].path, oldPaths[i], TRUE)) { ok = FALSE; break; }
     }
-    for (int i = 0; ok && i < 4; ++i) {
+    for (int i = 0; ok && i < BACKUP_ENTRY_COUNT; ++i) {
         if (!MoveFileExW(tempPaths[i], entries[i].path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) ok = FALSE;
         else installed[i] = TRUE;
     }
     if (!ok) {
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < BACKUP_ENTRY_COUNT; ++i) {
             if (installed[i]) {
                 if (existed[i]) MoveFileExW(oldPaths[i], entries[i].path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
                 else DeleteFileW(entries[i].path);
@@ -186,7 +203,7 @@ BOOL Backup_Import(HWND owner, Settings *settings, wchar_t *message, size_t cchM
         SetMessage(message, cchMessage, L"Could not restore the backup. The previous settings were kept.");
         return FALSE;
     }
-    for (int i = 0; i < 4; ++i) DeleteFileW(oldPaths[i]);
+    for (int i = 0; i < BACKUP_ENTRY_COUNT; ++i) DeleteFileW(oldPaths[i]);
     wchar_t folder[MAX_PATH]; wcsncpy_s(folder, MAX_PATH, settings->appData, _TRUNCATE);
     Settings_LoadFromFolder(settings, folder);
     SetMessage(message, cchMessage, L"Backup restored.");
