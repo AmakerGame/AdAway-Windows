@@ -79,11 +79,16 @@ static void Settings_LoadInternal(Settings *settings, const wchar_t *folder)
     SetPath(settings->settingsPath, MAX_PATH, appFolder, L"settings.ini");
     SetPath(settings->allowPath, MAX_PATH, appFolder, L"allowed.txt");
     SetPath(settings->blockPath, MAX_PATH, appFolder, L"blocked.txt");
+    SetPath(settings->redirectPath, MAX_PATH, appFolder, L"redirected.txt");
     SetPath(settings->backupPath, MAX_PATH, appFolder, L"hosts.original.bak");
 
     BOOL initialized = GetPrivateProfileIntW(L"Application", L"Initialized", 0, settings->settingsPath) != 0;
     int method = GetPrivateProfileIntW(L"Application", L"AdBlockMethod", METHOD_UNSET, settings->settingsPath);
     settings->method = method == METHOD_HOSTS || method == METHOD_VPN ? (AdBlockMethod)method : METHOD_UNSET;
+    settings->configurationDirty = GetPrivateProfileIntW(L"Application", L"ConfigurationDirty", 0, settings->settingsPath) != 0;
+    settings->savedBlockedCount = (size_t)GetPrivateProfileIntW(L"Application", L"BlockedCount", 0, settings->settingsPath);
+    settings->savedAllowedCount = (size_t)GetPrivateProfileIntW(L"Application", L"AllowedCount", 0, settings->settingsPath);
+    settings->savedRedirectedCount = (size_t)GetPrivateProfileIntW(L"Application", L"RedirectedCount", 0, settings->settingsPath);
     if (!initialized) {
         AddDefaultSource(settings, L"AdAway hosts", L"https://adaway.org/hosts.txt");
         AddDefaultSource(settings, L"StevenBlack hosts", L"https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts");
@@ -125,6 +130,13 @@ void Settings_Save(Settings *settings)
     WritePrivateProfileStringW(L"Application", L"Initialized", L"1", settings->settingsPath);
     _snwprintf_s(value, 32, _TRUNCATE, L"%d", settings->method);
     WritePrivateProfileStringW(L"Application", L"AdBlockMethod", value, settings->settingsPath);
+    WritePrivateProfileStringW(L"Application", L"ConfigurationDirty", settings->configurationDirty ? L"1" : L"0", settings->settingsPath);
+    _snwprintf_s(number, 32, _TRUNCATE, L"%zu", settings->savedBlockedCount);
+    WritePrivateProfileStringW(L"Application", L"BlockedCount", number, settings->settingsPath);
+    _snwprintf_s(number, 32, _TRUNCATE, L"%zu", settings->savedAllowedCount);
+    WritePrivateProfileStringW(L"Application", L"AllowedCount", number, settings->settingsPath);
+    _snwprintf_s(number, 32, _TRUNCATE, L"%zu", settings->savedRedirectedCount);
+    WritePrivateProfileStringW(L"Application", L"RedirectedCount", number, settings->settingsPath);
     _snwprintf_s(number, 32, _TRUNCATE, L"%d", settings->sourceCount);
     WritePrivateProfileStringW(L"Sources", L"Count", number, settings->settingsPath);
     for (int i = 0; i < settings->sourceCount; ++i) {
@@ -147,12 +159,15 @@ void Settings_SaveRuleFiles(Settings *settings)
 {
     WriteUtf8Text(settings->allowPath, settings->allowedText);
     WriteUtf8Text(settings->blockPath, settings->blockedText);
+    WriteUtf8Text(settings->redirectPath, settings->redirectedText);
 }
 
 void Settings_LoadRuleFiles(Settings *settings)
 {
     settings->allowedText[0] = L'\0';
     settings->blockedText[0] = L'\0';
+    settings->redirectedText[0] = L'\0';
     ReadUtf8Text(settings->allowPath, settings->allowedText, MAX_RULE_TEXT);
     ReadUtf8Text(settings->blockPath, settings->blockedText, MAX_RULE_TEXT);
+    ReadUtf8Text(settings->redirectPath, settings->redirectedText, MAX_RULE_TEXT);
 }

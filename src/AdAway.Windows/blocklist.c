@@ -287,6 +287,53 @@ static BOOL DownloadSource(const HostSource *source, RuleSet *blocked, RuleSet *
     return ok;
 }
 
+BOOL Blocklist_CheckSources(const Settings *settings, ApplyResult *result)
+{
+    HINTERNET session = InternetOpenW(L"AdAway for Windows", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
+    if (!session) {
+        _snwprintf_s(result->message, 512, _TRUNCATE, L"Cannot initialize Windows internet services.");
+        return FALSE;
+    }
+    DWORD timeout = 20000;
+    InternetSetOptionW(session, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout, sizeof(timeout));
+    InternetSetOptionW(session, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
+    int enabled = 0;
+    for (int i = 0; i < settings->sourceCount; ++i) {
+        const HostSource *source = &settings->sources[i];
+        if (!source->enabled) continue;
+        ++enabled;
+        if (_wcsnicmp(source->url, L"https://", 8) != 0) {
+            _snwprintf_s(result->message, 512, _TRUNCATE, L"%s does not use HTTPS.", source->name);
+            InternetCloseHandle(session);
+            return FALSE;
+        }
+        HINTERNET request = InternetOpenUrlW(session, source->url, L"Accept: text/plain,*/*\r\n", (DWORD)-1L,
+            INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_KEEP_CONNECTION | INTERNET_FLAG_SECURE, 0);
+        if (!request) {
+            _snwprintf_s(result->message, 512, _TRUNCATE, L"Could not reach %s. Check the connection or source URL.", source->name);
+            InternetCloseHandle(session);
+            return FALSE;
+        }
+        DWORD status = 0, statusSize = sizeof(status);
+        BOOL hasStatus = HttpQueryInfoW(request, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status, &statusSize, NULL);
+        InternetCloseHandle(request);
+        if (hasStatus && status >= 400) {
+            _snwprintf_s(result->message, 512, _TRUNCATE, L"%s returned HTTP %lu.", source->name, status);
+            InternetCloseHandle(session);
+            return FALSE;
+        }
+        ++result->updatedSources;
+    }
+    InternetCloseHandle(session);
+    if (!enabled) {
+        _snwprintf_s(result->message, 512, _TRUNCATE, L"No hosts sources are enabled.");
+        return FALSE;
+    }
+    _snwprintf_s(result->message, 512, _TRUNCATE, L"Checked %d enabled source%s. Download and apply to refresh the hosts file.",
+        result->updatedSources, result->updatedSources == 1 ? L"" : L"s");
+    return TRUE;
+}
+
 static void ParseCustomText(const wchar_t *text, BOOL allowList, RuleSet *blocked, RuleSet *allowed)
 {
     char line[LINE_LIMIT];
@@ -316,6 +363,39 @@ static void ParseCustomText(const wchar_t *text, BOOL allowList, RuleSet *blocke
     }
 }
 
+static void ParseCustomRedirectLine(char *line, RuleSet *redirected)
+{
+    char *comment = strchr(line, '#');
+    if (comment) *comment = '\0';
+    char *content = Trim(line);
+    if (!*content) return;
+    char *tokens[128]; size_t count = 0; char *context = NULL;
+    for (char *token = strtok_s(content, " \t", &context); token && count < _countof(tokens); token = strtok_s(NULL, " \t", &context)) tokens[count++] = token;
+    if (count < 2 || !IsIpAddress(tokens[0])) return;
+    for (size_t i = 1; i < count; ++i) RuleSet_Add(redirected, tokens[i], tokens[0], FALSE);
+}
+
+static void ParseCustomRedirectText(const wchar_t *text, RuleSet *redirected)
+{
+    char line[LINE_LIMIT];
+    size_t used = 0;
+    for (const wchar_t *p = text; ; ++p) {
+        if (*p == L'\0' || *p == L'\n') {
+            line[used] = '\0';
+            if (used) ParseCustomRedirectLine(line, redirected);
+            used = 0;
+            if (*p == L'\0') break;
+        } else if (*p != L'\r' && used + 5 < sizeof(line)) {
+            char utf8[5] = {0};
+            int amount = WideCharToMultiByte(CP_UTF8, 0, p, 1, utf8, (int)sizeof(utf8), NULL, NULL);
+            if (amount > 0 && used + (size_t)amount < sizeof(line)) {
+                memcpy(line + used, utf8, (size_t)amount);
+                used += (size_t)amount;
+            }
+        }
+    }
+}
+
 BOOL Blocklist_Build(const Settings *settings, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected, ApplyResult *result)
 {
     g_ruleAddFailed = FALSE;
@@ -340,6 +420,7 @@ BOOL Blocklist_Build(const Settings *settings, RuleSet *blocked, RuleSet *allowe
     }
     ParseCustomText(settings->allowedText, TRUE, blocked, allowed);
     ParseCustomText(settings->blockedText, FALSE, blocked, allowed);
+    ParseCustomRedirectText(settings->redirectedText, redirected);
     if (g_ruleAddFailed) { _snwprintf_s(result->message,512,_TRUNCATE,L"The blocklists exceed available memory or the maximum rule limit."); WSACleanup(); return FALSE; }
     if (!enabled && !blocked->count && !redirected->count) {
         _snwprintf_s(result->message, 512, _TRUNCATE, L"Enable a hosts source or add custom blocked domains first.");

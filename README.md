@@ -3,7 +3,7 @@
 [![Windows portable builds](https://github.com/AmakerGame/AdAway-Windows/actions/workflows/windows.yml/badge.svg)](https://github.com/AmakerGame/AdAway-Windows/actions/workflows/windows.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE.md)
 
-A community Windows port based on the official [AdAway](https://github.com/AdAway/AdAway) project. Its native C home screen is translated from the official AdAway 6.1.4 `home_content.xml` and `home_activity.xml`; the original UI source files used for the translation are included in `src/AdAway.Windows/Assets/OfficialAdAwayUI`. The app manages advertising and tracking hostnames in the Windows system hosts file.
+A community Windows port based on the official [AdAway](https://github.com/AdAway/AdAway) project. Its native C interface and behavior are being ported from the official Android source; the reference layouts and resources used for the port are included in `src/AdAway.Windows/Assets/OfficialAdAwayUI`. The app manages advertising and tracking hostnames in the Windows system hosts file.
 
 ## Portable downloads
 
@@ -17,10 +17,18 @@ Download the latest archives from the [Actions builds](https://github.com/Amaker
 ## Features
 
 - Downloads HTTPS host lists, including the official AdAway list.
-- Supports custom sources and allow/block domain lists.
+- Checks enabled source URLs and separately downloads and applies their lists.
+- Manages blocked, allowed, and redirected hosts in separate searchable lists, including add, edit, enable/disable, delete, and copy actions.
+- Adds, edits, removes, enables, disables, and classifies host sources as block, allow, or redirect lists.
+- Backs up and restores source settings and all three custom lists.
 - Saves the original hosts file before the first change.
 - Restores the saved hosts file and refreshes the DNS cache.
 - Keeps its changes in a marked section of the hosts file.
+- Includes local help and the project's official support links.
+
+## Windows-specific limits
+
+This port uses the Windows hosts-file method. AdAway's Android VPN service and root APIs are not Windows features, so this build does not offer them as working protection methods. The hosts-file method does not record a per-request DNS history; the DNS page can open the current Windows resolver cache, which is not a request log. Source checking confirms that enabled HTTPS URLs respond; it does not compare remote list versions.
 
 ## Build
 

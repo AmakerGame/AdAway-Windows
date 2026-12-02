@@ -29,9 +29,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
     if (settingsFolder) Settings_LoadFromFolder(&g_app.settings, settingsFolder);
     else Settings_Load(&g_app.settings);
     if (arguments) LocalFree(arguments);
+    g_app.blockedCount = g_app.settings.savedBlockedCount;
+    g_app.allowedCount = g_app.settings.savedAllowedCount;
+    g_app.redirectedCount = g_app.settings.savedRedirectedCount;
+    g_app.configurationDirty = g_app.settings.configurationDirty;
     (void)commandLine;
     wchar_t hostsPath[MAX_PATH];
     if (Hosts_GetPath(hostsPath, MAX_PATH)) g_app.protectionOn = Hosts_IsActive(hostsPath);
+    if (!g_app.protectionOn) g_app.blockedCount = g_app.allowedCount = g_app.redirectedCount = 0;
     UI_InitDpi();
     g_app.logo = LoadImageW(instance, MAKEINTRESOURCEW(IDI_ADAWAY), IMAGE_ICON, 192, 192, LR_DEFAULTCOLOR);
     static const int iconSizes[HOME_ICON_COUNT] = {256,256,256,256,256,256,256,256,256,256,256,256,256,256};

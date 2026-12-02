@@ -10,8 +10,7 @@ static BOOL EnterNativeSystemView(PVOID *cookie)
 {
     BOOL wow64 = FALSE;
     *cookie = NULL;
-    if (!IsWow64Process(GetCurrentProcess(), &wow64)) return FALSE;
-    if (wow64 && !Wow64DisableWow64FsRedirection(cookie)) return FALSE;
+    if (IsWow64Process(GetCurrentProcess(), &wow64) && wow64) return Wow64DisableWow64FsRedirection(cookie);
     return TRUE;
 }
 
@@ -104,7 +103,7 @@ static BOOL WriteAtomic(const wchar_t *path, const char *data, size_t size)
 BOOL Hosts_IsActive(const wchar_t *hostsPath)
 {
     PVOID cookie;
-    if (!EnterNativeSystemView(&cookie)) return FALSE;
+    EnterNativeSystemView(&cookie);
     char *data = NULL; size_t size = 0;
     BOOL exists = ReadWholeFile(hostsPath, &data, &size);
     BOOL active = exists && data && FindBytes(data, size, BEGIN_MARKER, sizeof(BEGIN_MARKER) - 1) != NULL;
@@ -143,8 +142,7 @@ static BOOL BuildOutput(const char *base, size_t baseSize, const RuleSet *blocke
     }
     for (size_t i = 0; i < blocked->count; ++i) {
         const Rule *rule = &blocked->items[i];
-        /* A block rule takes precedence over a conflicting redirect. */
-        if (RuleSet_IsAllowed(allowed, rule->domain)) continue;
+        if (RuleSet_IsAllowed(allowed, rule->domain) || RuleSet_Contains(redirected, rule->domain)) continue;
         char line[DOMAIN_CAP + 16];
         _snprintf_s(line, sizeof(line), _TRUNCATE, "0.0.0.0 %s\r\n", rule->domain);
         if (!AppendText(buffer, capacity, &pos, line)) { free(buffer); return FALSE; }
@@ -160,7 +158,7 @@ BOOL Hosts_Apply(const Settings *settings, const RuleSet *blocked, const RuleSet
     wchar_t hostsPath[MAX_PATH];
     if (!Hosts_GetPath(hostsPath, MAX_PATH)) return FALSE;
     PVOID cookie;
-    if (!EnterNativeSystemView(&cookie)) return FALSE;
+    EnterNativeSystemView(&cookie);
     DWORD attributes = GetFileAttributesW(hostsPath);
     BOOL hostsExists = attributes != INVALID_FILE_ATTRIBUTES;
     if (GetFileAttributesW(settings->backupPath) == INVALID_FILE_ATTRIBUTES) {
@@ -189,7 +187,7 @@ BOOL Hosts_Restore(const Settings *settings)
     wchar_t hostsPath[MAX_PATH];
     if (!Hosts_GetPath(hostsPath, MAX_PATH)) return FALSE;
     PVOID cookie;
-    if (!EnterNativeSystemView(&cookie)) return FALSE;
+    EnterNativeSystemView(&cookie);
     BOOL ok = FALSE;
     if (GetFileAttributesW(settings->backupPath) != INVALID_FILE_ATTRIBUTES) {
         char *backup = NULL; size_t size = 0;
