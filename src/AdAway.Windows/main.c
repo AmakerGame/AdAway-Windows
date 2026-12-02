@@ -1,6 +1,7 @@
 #include "app.h"
 #include "resource.h"
 #include <commctrl.h>
+#include <shellapi.h>
 #include <stdlib.h>
 
 AppState g_app;
@@ -14,10 +15,21 @@ static const WORD homeIconResources[HOME_ICON_COUNT] = {
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, int show)
 {
-    (void)previous; (void)commandLine;
+    (void)previous;
     INITCOMMONCONTROLSEX controls = { sizeof(controls), ICC_STANDARD_CLASSES };
     InitCommonControlsEx(&controls);
-    Settings_Load(&g_app.settings);
+    int argumentCount = 0;
+    LPWSTR *arguments = CommandLineToArgvW(GetCommandLineW(), &argumentCount);
+    const wchar_t *settingsFolder = NULL;
+    for (int i = 1; arguments && i < argumentCount; ++i) {
+        if (_wcsicmp(arguments[i], L"--apply") == 0) g_app.runElevatedApply = TRUE;
+        else if (_wcsicmp(arguments[i], L"--restore") == 0) g_app.runElevatedRestore = TRUE;
+        else if (_wcsicmp(arguments[i], L"--settings-dir") == 0 && i + 1 < argumentCount) settingsFolder = arguments[++i];
+    }
+    if (settingsFolder) Settings_LoadFromFolder(&g_app.settings, settingsFolder);
+    else Settings_Load(&g_app.settings);
+    if (arguments) LocalFree(arguments);
+    (void)commandLine;
     wchar_t hostsPath[MAX_PATH];
     if (Hosts_GetPath(hostsPath, MAX_PATH)) g_app.protectionOn = Hosts_IsActive(hostsPath);
     UI_InitDpi();
@@ -38,8 +50,26 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
     if (!hwnd) return 1;
     g_app.window = hwnd;
     ShowWindow(hwnd, show); UpdateWindow(hwnd);
+    if (g_app.runElevatedApply) UI_StartApply(hwnd);
+    if (g_app.runElevatedRestore) UI_StartRestore(hwnd);
+    ACCEL shortcutTable[] = {
+        { FVIRTKEY | FCONTROL, '1', ID_HOME },
+        { FVIRTKEY | FCONTROL, '2', ID_SOURCES },
+        { FVIRTKEY | FCONTROL, '3', ID_RULES },
+        { FVIRTKEY | FCONTROL, '4', ID_PREFERENCES },
+        { FVIRTKEY | FCONTROL, 'R', ID_APPLY },
+        { FVIRTKEY | FCONTROL, 'S', ID_SAVE }
+    };
+    HACCEL shortcuts = CreateAcceleratorTableW(shortcutTable, (int)(sizeof(shortcutTable) / sizeof(shortcutTable[0])));
     MSG msg;
-    while (GetMessageW(&msg, NULL, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (!shortcuts || !TranslateAcceleratorW(hwnd, shortcuts, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    }
+    if (shortcuts) DestroyAcceleratorTable(shortcuts);
+    UnregisterClassW(wc.lpszClassName, instance);
+    if (g_app.logo) DestroyIcon(g_app.logo);
+    for (int i = 0; i < HOME_ICON_COUNT; i++) if (g_app.homeIcons[i]) DestroyIcon(g_app.homeIcons[i]);
+    if (g_app.font) DeleteObject(g_app.font);
     if (wc.hbrBackground) DeleteObject(wc.hbrBackground);
     return (int)msg.wParam;
 }

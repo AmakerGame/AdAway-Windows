@@ -62,14 +62,18 @@ static void WriteUtf8Text(const wchar_t *path, const wchar_t *text)
     free(buffer);
 }
 
-void Settings_Load(Settings *settings)
+static void Settings_LoadInternal(Settings *settings, const wchar_t *folder)
 {
     ZeroMemory(settings, sizeof(*settings));
-    if (FAILED(SHGetFolderPathW(NULL, CSIDL_APPDATA | CSIDL_FLAG_CREATE, NULL, SHGFP_TYPE_CURRENT, settings->appData))) {
-        GetTempPathW(MAX_PATH, settings->appData);
-    }
     wchar_t appFolder[MAX_PATH];
-    SetPath(appFolder, MAX_PATH, settings->appData, L"AdAway-Windows");
+    if (folder && folder[0]) {
+        wcsncpy_s(appFolder, MAX_PATH, folder, _TRUNCATE);
+    } else {
+        if (FAILED(SHGetFolderPathW(NULL, CSIDL_APPDATA | CSIDL_FLAG_CREATE, NULL, SHGFP_TYPE_CURRENT, settings->appData))) {
+            GetTempPathW(MAX_PATH, settings->appData);
+        }
+        SetPath(appFolder, MAX_PATH, settings->appData, L"AdAway-Windows");
+    }
     CreateDirectoryW(appFolder, NULL);
     wcsncpy_s(settings->appData, MAX_PATH, appFolder, _TRUNCATE);
     SetPath(settings->settingsPath, MAX_PATH, appFolder, L"settings.ini");
@@ -78,6 +82,8 @@ void Settings_Load(Settings *settings)
     SetPath(settings->backupPath, MAX_PATH, appFolder, L"hosts.original.bak");
 
     BOOL initialized = GetPrivateProfileIntW(L"Application", L"Initialized", 0, settings->settingsPath) != 0;
+    int method = GetPrivateProfileIntW(L"Application", L"AdBlockMethod", METHOD_UNSET, settings->settingsPath);
+    settings->method = method == METHOD_HOSTS || method == METHOD_VPN ? (AdBlockMethod)method : METHOD_UNSET;
     if (!initialized) {
         AddDefaultSource(settings, L"AdAway hosts", L"https://adaway.org/hosts.txt");
         AddDefaultSource(settings, L"StevenBlack hosts", L"https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts");
@@ -103,10 +109,22 @@ void Settings_Load(Settings *settings)
     Settings_LoadRuleFiles(settings);
 }
 
+void Settings_Load(Settings *settings)
+{
+    Settings_LoadInternal(settings, NULL);
+}
+
+void Settings_LoadFromFolder(Settings *settings, const wchar_t *folder)
+{
+    Settings_LoadInternal(settings, folder);
+}
+
 void Settings_Save(Settings *settings)
 {
     wchar_t number[32], key[64], value[32];
     WritePrivateProfileStringW(L"Application", L"Initialized", L"1", settings->settingsPath);
+    _snwprintf_s(value, 32, _TRUNCATE, L"%d", settings->method);
+    WritePrivateProfileStringW(L"Application", L"AdBlockMethod", value, settings->settingsPath);
     _snwprintf_s(number, 32, _TRUNCATE, L"%d", settings->sourceCount);
     WritePrivateProfileStringW(L"Sources", L"Count", number, settings->settingsPath);
     for (int i = 0; i < settings->sourceCount; ++i) {

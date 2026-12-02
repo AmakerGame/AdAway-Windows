@@ -13,6 +13,17 @@
 #define DOMAIN_CAP 254
 #define IP_CAP 48
 #define APP_TITLE L"AdAway"
+#define ID_HOME 1001
+#define ID_SOURCES 1002
+#define ID_RULES 1003
+#define ID_APPLY 1004
+#define ID_RESTORE 1005
+#define ID_ADD 1006
+#define ID_SAVE 1007
+#define ID_TOGGLE_SOURCE 1008
+#define ID_CHOOSE_METHOD 1009
+#define ID_VPN_METHOD 1010
+#define ID_PREFERENCES 1011
 
 typedef struct HostSource {
     wchar_t name[MAX_SOURCE_NAME];
@@ -22,6 +33,12 @@ typedef struct HostSource {
     BOOL redirectList;
 } HostSource;
 
+typedef enum AdBlockMethod {
+    METHOD_UNSET = 0,
+    METHOD_HOSTS = 1,
+    METHOD_VPN = 2
+} AdBlockMethod;
+
 typedef struct Settings {
     HostSource sources[MAX_SOURCES];
     int sourceCount;
@@ -30,6 +47,7 @@ typedef struct Settings {
     wchar_t allowPath[MAX_PATH];
     wchar_t blockPath[MAX_PATH];
     wchar_t backupPath[MAX_PATH];
+    AdBlockMethod method;
     wchar_t allowedText[MAX_RULE_TEXT];
     wchar_t blockedText[MAX_RULE_TEXT];
 } Settings;
@@ -62,7 +80,8 @@ typedef enum AppPage {
     PAGE_HOME = 0,
     PAGE_SOURCES = 1,
     PAGE_RULES = 2,
-    PAGE_PREFERENCES = 3
+    PAGE_PREFERENCES = 3,
+    PAGE_SETUP = 4
 } AppPage;
 
 typedef enum HomeIcon {
@@ -99,6 +118,8 @@ typedef struct AppState {
     BOOL drawerOpen;
     BOOL busy;
     BOOL protectionOn;
+    BOOL runElevatedApply;
+    BOOL runElevatedRestore;
     wchar_t status[256];
     size_t blockedCount;
     size_t allowedCount;
@@ -114,6 +135,7 @@ void UI_InitDpi(void);
 int UI_Scale(int logicalPixels);
 
 void Settings_Load(Settings *settings);
+void Settings_LoadFromFolder(Settings *settings, const wchar_t *folder);
 void Settings_Save(Settings *settings);
 void Settings_SaveRuleFiles(Settings *settings);
 void Settings_LoadRuleFiles(Settings *settings);
@@ -137,3 +159,4 @@ void UI_Refresh(HWND hwnd);
 void UI_SetPage(HWND hwnd, AppPage page);
 void UI_UpdateControls(HWND hwnd);
 void UI_StartApply(HWND hwnd);
+void UI_StartRestore(HWND hwnd);

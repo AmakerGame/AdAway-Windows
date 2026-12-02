@@ -99,6 +99,14 @@ static size_t FindSlot(const RuleSet *set, const char *domain, BOOL *found)
     return slot;
 }
 
+static const Rule *FindRule(const RuleSet *set, const char *domain)
+{
+    if (!set->slotCount) return NULL;
+    BOOL found = FALSE;
+    size_t slot = FindSlot(set, domain, &found);
+    return found ? &set->items[set->slots[slot] - 1] : NULL;
+}
+
 BOOL RuleSet_Add(RuleSet *set, const char *input, const char *target, BOOL allowWildcard)
 {
     char domain[DOMAIN_CAP];
@@ -136,23 +144,22 @@ BOOL RuleSet_Add(RuleSet *set, const char *input, const char *target, BOOL allow
 
 BOOL RuleSet_Contains(const RuleSet *set, const char *input)
 {
-    if (!set->slotCount) return FALSE;
     char domain[DOMAIN_CAP];
     if (!NormalizeDomain(input, domain, sizeof(domain), TRUE, NULL)) return FALSE;
-    BOOL found;
-    FindSlot(set, domain, &found);
-    return found;
+    return FindRule(set, domain) != NULL;
 }
 
 BOOL RuleSet_IsAllowed(const RuleSet *set, const char *input)
 {
-    if (RuleSet_Contains(set, input)) return TRUE;
-    for (size_t i = 0; i < set->count; ++i) {
-        const Rule *rule = &set->items[i];
-        size_t domainLength = strlen(input);
-        size_t suffixLength = strlen(rule->domain);
-        if (!rule->wildcard || domainLength <= suffixLength) continue;
-        if (input[domainLength - suffixLength - 1] == '.' && _stricmp(input + domainLength - suffixLength, rule->domain) == 0) return TRUE;
+    char domain[DOMAIN_CAP];
+    if (!NormalizeDomain(input, domain, sizeof(domain), FALSE, NULL)) return FALSE;
+    if (FindRule(set, domain)) return TRUE;
+
+    /* A wildcard exception only needs one hash lookup per hostname label.
+       The old full-list scan made large allow lists quadratic. */
+    for (const char *dot = strchr(domain, '.'); dot; dot = strchr(dot + 1, '.')) {
+        const Rule *rule = FindRule(set, dot + 1);
+        if (rule && rule->wildcard) return TRUE;
     }
     return FALSE;
 }
@@ -342,9 +349,12 @@ BOOL Blocklist_Build(const Settings *settings, RuleSet *blocked, RuleSet *allowe
     if (g_ruleAddFailed) { _snwprintf_s(result->message,512,_TRUNCATE,L"The blocklists exceed available memory or the maximum rule limit."); WSACleanup(); return FALSE; }
     result->allowedCount = allowed->count;
     for (size_t i = 0; i < blocked->count; ++i) {
-        if (!RuleSet_IsAllowed(allowed, blocked->items[i].domain) && !RuleSet_Contains(redirected, blocked->items[i].domain)) ++result->blockedCount;
+        if (!RuleSet_IsAllowed(allowed, blocked->items[i].domain)) ++result->blockedCount;
     }
-    for (size_t i = 0; i < redirected->count; ++i) if (!RuleSet_IsAllowed(allowed, redirected->items[i].domain)) ++result->redirectedCount;
+    for (size_t i = 0; i < redirected->count; ++i) {
+        const char *domain = redirected->items[i].domain;
+        if (!RuleSet_IsAllowed(allowed, domain) && !RuleSet_Contains(blocked, domain)) ++result->redirectedCount;
+    }
     WSACleanup();
     return TRUE;
 }
