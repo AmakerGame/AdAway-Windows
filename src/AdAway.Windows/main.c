@@ -6,6 +6,34 @@
 
 AppState g_app;
 
+/* Headless run used by the scheduled task: check sources, and update the hosts file only if one is outdated. */
+static int RunSilentUpdate(void)
+{
+    Settings *s = &g_app.settings;
+    if (s->method != METHOD_HOSTS) return 2;
+    ApplyResult check = {0};
+    if (!Blocklist_CheckSources(s, &check)) return 3;
+    if (!check.outdatedSources || !s->syncOnUpdate) { Settings_Save(s); return 0; }
+    RuleSet blocked, allowed, redirected, sourceBlocked, sourceAllowed, sourceRedirected;
+    RuleSet_Init(&blocked); RuleSet_Init(&allowed); RuleSet_Init(&redirected);
+    RuleSet_Init(&sourceBlocked); RuleSet_Init(&sourceAllowed); RuleSet_Init(&sourceRedirected);
+    ApplyResult build = {0};
+    int code = 4;
+    if (Blocklist_Build(s, &blocked, &allowed, &redirected, &sourceBlocked, &sourceAllowed, &sourceRedirected, &build) &&
+        Hosts_Apply(s, &blocked, &allowed, &redirected)) {
+        Blocklist_SaveSourceRules(s, &sourceBlocked, &sourceAllowed, &sourceRedirected);
+        s->savedBlockedCount = build.blockedCount;
+        s->savedAllowedCount = build.allowedCount;
+        s->savedRedirectedCount = build.redirectedCount;
+        s->configurationDirty = FALSE;
+        code = 0;
+    }
+    Settings_Save(s);
+    RuleSet_Free(&blocked); RuleSet_Free(&allowed); RuleSet_Free(&redirected);
+    RuleSet_Free(&sourceBlocked); RuleSet_Free(&sourceAllowed); RuleSet_Free(&sourceRedirected);
+    return code;
+}
+
 static const WORD homeIconResources[HOME_ICON_COUNT] = {
     IDI_UI_BLOCKED, IDI_UI_ALLOWED, IDI_UI_REDIRECTED,
     IDI_UI_BOOKMARK, IDI_UI_SYNC, IDI_UI_DOWNLOAD,
@@ -21,14 +49,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
     int argumentCount = 0;
     LPWSTR *arguments = CommandLineToArgvW(GetCommandLineW(), &argumentCount);
     const wchar_t *settingsFolder = NULL;
+    BOOL silentUpdate = FALSE;
     for (int i = 1; arguments && i < argumentCount; ++i) {
         if (_wcsicmp(arguments[i], L"--apply") == 0) g_app.runElevatedApply = TRUE;
         else if (_wcsicmp(arguments[i], L"--restore") == 0) g_app.runElevatedRestore = TRUE;
+        else if (_wcsicmp(arguments[i], L"--silent-update") == 0) silentUpdate = TRUE;
         else if (_wcsicmp(arguments[i], L"--settings-dir") == 0 && i + 1 < argumentCount) settingsFolder = arguments[++i];
     }
     if (settingsFolder) Settings_LoadFromFolder(&g_app.settings, settingsFolder);
     else Settings_Load(&g_app.settings);
     if (arguments) LocalFree(arguments);
+    if (silentUpdate) return RunSilentUpdate();
     g_app.blockedCount = g_app.settings.savedBlockedCount;
     g_app.allowedCount = g_app.settings.savedAllowedCount;
     g_app.redirectedCount = g_app.settings.savedRedirectedCount;

@@ -9,6 +9,73 @@
 #define SOURCE_LIMIT (32u * 1024u * 1024u)
 #define LINE_LIMIT 8192
 static BOOL g_ruleAddFailed = FALSE;
+static ULONGLONG g_parsedHosts = 0;
+static ProgressCallback g_progress = NULL;
+
+void Blocklist_SetProgress(ProgressCallback callback) { g_progress = callback; }
+
+/* Status wording follows the status_* strings of the Android app. */
+static void Progress(const wchar_t *format, const wchar_t *argument)
+{
+    wchar_t text[600];
+    if (!g_progress) return;
+    _snwprintf_s(text, _countof(text), _TRUNCATE, format, argument ? argument : L"");
+    g_progress(text);
+}
+#define SECONDS_PER_WEEK (7ULL * 24ULL * 3600ULL)
+
+static ULONGLONG FileTimeToUnix(const FILETIME *time)
+{
+    ULARGE_INTEGER value;
+    value.LowPart = time->dwLowDateTime;
+    value.HighPart = time->dwHighDateTime;
+    if (value.QuadPart < 116444736000000000ULL) return 0;
+    return (value.QuadPart - 116444736000000000ULL) / 10000000ULL;
+}
+
+ULONGLONG Blocklist_UnixNow(void)
+{
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    return FileTimeToUnix(&now);
+}
+
+/* Reads Last-Modified (as Unix seconds) and ETag from a response, like SourceModel in the Android app. */
+static void ReadResponseValidators(HINTERNET request, ULONGLONG *lastModified, wchar_t *entityTag, size_t cchEntityTag)
+{
+    SYSTEMTIME modified;
+    DWORD size = sizeof(modified);
+    *lastModified = 0;
+    if (HttpQueryInfoW(request, HTTP_QUERY_LAST_MODIFIED | HTTP_QUERY_FLAG_SYSTEMTIME, &modified, &size, NULL)) {
+        FILETIME fileTime;
+        if (SystemTimeToFileTime(&modified, &fileTime)) *lastModified = FileTimeToUnix(&fileTime);
+    }
+    if (entityTag && cchEntityTag) {
+        DWORD bytes = (DWORD)(cchEntityTag * sizeof(wchar_t));
+        entityTag[0] = L'\0';
+        if (!HttpQueryInfoW(request, HTTP_QUERY_ETAG, entityTag, &bytes, NULL)) entityTag[0] = L'\0';
+    }
+}
+
+static BOOL SourceIsOutdated(const HostSource *source, ULONGLONG now)
+{
+    if (!source->localModified) return TRUE;
+    if (!source->onlineModified) return source->localModified + SECONDS_PER_WEEK < now;
+    return source->onlineModified > source->localModified;
+}
+
+void Blocklist_CountSources(const Settings *settings, int *upToDate, int *outdated)
+{
+    ULONGLONG now = Blocklist_UnixNow();
+    *upToDate = 0;
+    *outdated = 0;
+    for (int i = 0; i < settings->sourceCount; ++i) {
+        const HostSource *source = &settings->sources[i];
+        if (!source->enabled) continue;
+        if (SourceIsOutdated(source, now)) ++*outdated;
+        else ++*upToDate;
+    }
+}
 
 static uint64_t HashText(const char *text)
 {
@@ -211,6 +278,13 @@ static BOOL IsLocalBlockIp(const char *text)
     return _stricmp(text, "0.0.0.0") == 0 || _stricmp(text, "127.0.0.1") == 0 || _stricmp(text, "::1") == 0 || _stricmp(text, "::") == 0;
 }
 
+static BOOL CountedAdd(RuleSet *set, const char *host, const char *target, BOOL allowWildcard)
+{
+    char normalized[DOMAIN_CAP];
+    if (NormalizeDomain(host, normalized, sizeof(normalized), allowWildcard, NULL)) ++g_parsedHosts;
+    return RuleSet_Add(set, host, target, allowWildcard);
+}
+
 static void ParseSourceLine(const char *line, const HostSource *source, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected)
 {
     char buffer[LINE_LIMIT];
@@ -226,22 +300,22 @@ static void ParseSourceLine(const char *line, const HostSource *source, RuleSet 
     if (!count) return;
     if (source->allowList) {
         const char *host = count > 1 && IsIpAddress(tokens[0]) ? tokens[1] : tokens[0];
-        RuleSet_Add(allowed, host, NULL, TRUE);
+        CountedAdd(allowed, host, NULL, TRUE);
         return;
     }
     if (count > 1 && IsIpAddress(tokens[0])) {
         const char *ip = tokens[0];
         if (IsLocalBlockIp(ip)) {
-            for (size_t i = 1; i < count; ++i) RuleSet_Add(blocked, tokens[i], NULL, FALSE);
+            for (size_t i = 1; i < count; ++i) CountedAdd(blocked, tokens[i], NULL, FALSE);
         } else if (source->redirectList) {
-            for (size_t i = 1; i < count; ++i) RuleSet_Add(redirected, tokens[i], ip, FALSE);
+            for (size_t i = 1; i < count; ++i) CountedAdd(redirected, tokens[i], ip, FALSE);
         }
         return;
     }
-    for (size_t i = 0; i < count; ++i) RuleSet_Add(blocked, tokens[i], NULL, FALSE);
+    for (size_t i = 0; i < count; ++i) CountedAdd(blocked, tokens[i], NULL, FALSE);
 }
 
-static BOOL LoadLocalFileSource(const HostSource *source, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected, wchar_t *error, size_t cchError)
+static BOOL LoadLocalFileSource(HostSource *source, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected, wchar_t *error, size_t cchError)
 {
     HANDLE file = CreateFileW(source->url, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -250,11 +324,13 @@ static BOOL LoadLocalFileSource(const HostSource *source, RuleSet *blocked, Rule
         return FALSE;
     }
     LARGE_INTEGER size;
+    FILETIME lastWrite = {0};
     if (!GetFileSizeEx(file, &size) || size.QuadPart < 0 || size.QuadPart > SOURCE_LIMIT) {
         CloseHandle(file);
         _snwprintf_s(error, cchError, _TRUNCATE, L"The local source %s is larger than 32 MB or could not be read.", source->name);
         return FALSE;
     }
+    if (!GetFileTime(file, NULL, NULL, &lastWrite)) ZeroMemory(&lastWrite, sizeof(lastWrite));
     size_t length = (size_t)size.QuadPart;
     char *buffer = (char *)malloc(length + 1);
     if (!buffer) {
@@ -277,6 +353,7 @@ static BOOL LoadLocalFileSource(const HostSource *source, RuleSet *blocked, Rule
         return FALSE;
     }
     buffer[length] = '\0';
+    g_parsedHosts = 0;
     char *line = buffer;
     if (length >= 3 && (unsigned char)buffer[0] == 0xEF && (unsigned char)buffer[1] == 0xBB && (unsigned char)buffer[2] == 0xBF) line += 3;
     while (*line) {
@@ -287,10 +364,15 @@ static BOOL LoadLocalFileSource(const HostSource *source, RuleSet *blocked, Rule
         line = end + 1;
     }
     free(buffer);
+    source->ruleCount = g_parsedHosts;
+    source->onlineModified = FileTimeToUnix(&lastWrite);
+    source->localModified = Blocklist_UnixNow();
+    if (source->onlineModified > source->localModified) source->localModified = source->onlineModified;
+    source->entityTag[0] = L'\0';
     return TRUE;
 }
 
-static BOOL DownloadSource(const HostSource *source, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected, wchar_t *error, size_t cchError)
+static BOOL DownloadSource(HostSource *source, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected, wchar_t *error, size_t cchError)
 {
     if (source->localFile) return LoadLocalFileSource(source, blocked, allowed, redirected, error, cchError);
     HINTERNET session = InternetOpenW(L"AdAway for Windows", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
@@ -317,6 +399,10 @@ static BOOL DownloadSource(const HostSource *source, RuleSet *blocked, RuleSet *
         InternetCloseHandle(request); InternetCloseHandle(session); return FALSE;
     }
 
+    ULONGLONG remoteModified = 0;
+    wchar_t remoteTag[96];
+    ReadResponseValidators(request, &remoteModified, remoteTag, _countof(remoteTag));
+    g_parsedHosts = 0;
     char chunk[16384], line[LINE_LIMIT];
     size_t total = 0, lineLength = 0;
     BOOL overlong = FALSE, ok = TRUE, firstLine = TRUE;
@@ -346,17 +432,25 @@ static BOOL DownloadSource(const HostSource *source, RuleSet *blocked, RuleSet *
     if (!ok) _snwprintf_s(error, cchError, _TRUNCATE, total > SOURCE_LIMIT ? L"%s exceeded the 32 MB source limit." : L"Could not read %s completely.", source->name);
     InternetCloseHandle(request);
     InternetCloseHandle(session);
+    if (ok) {
+        source->ruleCount = g_parsedHosts;
+        source->localModified = Blocklist_UnixNow();
+        source->onlineModified = remoteModified;
+        wcsncpy_s(source->entityTag, _countof(source->entityTag), remoteTag, _TRUNCATE);
+    }
     return ok;
 }
 
-BOOL Blocklist_CheckSources(const Settings *settings, ApplyResult *result)
+BOOL Blocklist_CheckSources(Settings *settings, ApplyResult *result)
 {
     HINTERNET session = NULL;
     int enabled = 0;
+    Progress(L"Checking for update", NULL);
     for (int i = 0; i < settings->sourceCount; ++i) {
-        const HostSource *source = &settings->sources[i];
+        HostSource *source = &settings->sources[i];
         if (!source->enabled) continue;
         ++enabled;
+        Progress(L"Checking %s source for update", source->name);
         if (source->localFile) {
             HANDLE file = CreateFileW(source->url, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                 NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -366,14 +460,15 @@ BOOL Blocklist_CheckSources(const Settings *settings, ApplyResult *result)
                 return FALSE;
             }
             LARGE_INTEGER size;
+            FILETIME lastWrite = {0};
             BOOL valid = GetFileSizeEx(file, &size) && size.QuadPart >= 0 && size.QuadPart <= SOURCE_LIMIT;
+            if (valid && GetFileTime(file, NULL, NULL, &lastWrite)) source->onlineModified = FileTimeToUnix(&lastWrite);
             CloseHandle(file);
             if (!valid) {
                 _snwprintf_s(result->message, 512, _TRUNCATE, L"The local source %s is larger than 32 MB or could not be read.", source->name);
                 if (session) InternetCloseHandle(session);
                 return FALSE;
             }
-            ++result->updatedSources;
             continue;
         }
         if (_wcsnicmp(source->url, L"https://", 8) != 0) {
@@ -400,21 +495,27 @@ BOOL Blocklist_CheckSources(const Settings *settings, ApplyResult *result)
         }
         DWORD status = 0, statusSize = sizeof(status);
         BOOL hasStatus = HttpQueryInfoW(request, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status, &statusSize, NULL);
-        InternetCloseHandle(request);
         if (hasStatus && status >= 400) {
             _snwprintf_s(result->message, 512, _TRUNCATE, L"%s returned HTTP %lu.", source->name, status);
+            InternetCloseHandle(request);
             InternetCloseHandle(session);
             return FALSE;
         }
-        ++result->updatedSources;
+        /* Only the response headers are needed to decide whether the source is outdated. */
+        ReadResponseValidators(request, &source->onlineModified, NULL, 0);
+        InternetCloseHandle(request);
     }
     if (session) InternetCloseHandle(session);
     if (!enabled) {
         _snwprintf_s(result->message, 512, _TRUNCATE, L"No hosts sources are enabled.");
         return FALSE;
     }
-    _snwprintf_s(result->message, 512, _TRUNCATE, L"Checked %d enabled source%s. Download and apply to refresh the hosts file.",
-        result->updatedSources, result->updatedSources == 1 ? L"" : L"s");
+    int upToDate = 0, outdated = 0;
+    Blocklist_CountSources(settings, &upToDate, &outdated);
+    result->updatedSources = upToDate;
+    result->outdatedSources = outdated;
+    if (outdated) _snwprintf_s(result->message, 512, _TRUNCATE, L"Source update available");
+    else _snwprintf_s(result->message, 512, _TRUNCATE, L"No source update found");
     return TRUE;
 }
 
@@ -541,24 +642,28 @@ static void DisableMatchingRules(RuleSet *rules, const RuleSet *disabled)
     }
 }
 
-BOOL Blocklist_Build(const Settings *settings, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected,
+BOOL Blocklist_Build(Settings *settings, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected,
     RuleSet *sourceBlocked, RuleSet *sourceAllowed, RuleSet *sourceRedirected, ApplyResult *result)
 {
     g_ruleAddFailed = FALSE;
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) { _snwprintf_s(result->message,512,_TRUNCATE,L"Windows networking could not be initialized."); return FALSE; }
     int enabled = 0;
+    Progress(L"Retrieving sources", NULL);
     for (int i = 0; i < settings->sourceCount; ++i) {
-        const HostSource *source = &settings->sources[i];
+        HostSource *source = &settings->sources[i];
         if (!source->enabled) continue;
         ++enabled;
         if (!source->localFile && _wcsnicmp(source->url, L"https://", 8) != 0) {
             _snwprintf_s(result->message, 512, _TRUNCATE, L"Only HTTPS blocklist sources are supported.");
             WSACleanup(); return FALSE;
         }
+        Progress(source->localFile ? L"Reading source %s" : L"Downloading source %s", source->url);
         if (!DownloadSource(source, blocked, allowed, redirected, result->message, 512)) { WSACleanup(); return FALSE; }
+        Progress(L"Parsing %s source", source->name);
         ++result->updatedSources;
     }
+    Progress(L"Syncing rule database", NULL);
     if (!CopyRuleSet(blocked, sourceBlocked) || !CopyRuleSet(allowed, sourceAllowed) || !CopyRuleSet(redirected, sourceRedirected) || g_ruleAddFailed) {
         _snwprintf_s(result->message,512,_TRUNCATE,L"Not enough memory to prepare the source lists.");
         WSACleanup(); return FALSE;

@@ -63,6 +63,20 @@ static void WriteUtf8Text(const wchar_t *path, const wchar_t *text)
     free(buffer);
 }
 
+static ULONGLONG ReadProfileU64(const wchar_t *section, const wchar_t *key, const wchar_t *path)
+{
+    wchar_t value[40];
+    GetPrivateProfileStringW(section, key, L"0", value, 40, path);
+    return _wcstoui64(value, NULL, 10);
+}
+
+static void WriteProfileU64(const wchar_t *section, const wchar_t *key, ULONGLONG number, const wchar_t *path)
+{
+    wchar_t value[40];
+    _snwprintf_s(value, 40, _TRUNCATE, L"%llu", number);
+    WritePrivateProfileStringW(section, key, value, path);
+}
+
 static void Settings_LoadInternal(Settings *settings, const wchar_t *folder)
 {
     ZeroMemory(settings, sizeof(*settings));
@@ -94,6 +108,13 @@ static void Settings_LoadInternal(Settings *settings, const wchar_t *folder)
     settings->method = method == METHOD_HOSTS || method == METHOD_VPN ? (AdBlockMethod)method : METHOD_UNSET;
     settings->configurationDirty = GetPrivateProfileIntW(L"Application", L"ConfigurationDirty", 0, settings->settingsPath) != 0;
     settings->checkSourcesOnStart = GetPrivateProfileIntW(L"Application", L"CheckSourcesOnStart", 1, settings->settingsPath) != 0;
+    settings->enableIpv6 = GetPrivateProfileIntW(L"Application", L"EnableIpv6", 0, settings->settingsPath) != 0;
+    settings->dailyUpdate = GetPrivateProfileIntW(L"Application", L"DailyUpdate", 0, settings->settingsPath) != 0;
+    settings->syncOnUpdate = GetPrivateProfileIntW(L"Application", L"SyncOnUpdate", 1, settings->settingsPath) != 0;
+    settings->themeMode = (int)GetPrivateProfileIntW(L"Application", L"ThemeMode", 0, settings->settingsPath);
+    if (settings->themeMode < 0 || settings->themeMode > 2) settings->themeMode = 0;
+    GetPrivateProfileStringW(L"Application", L"RedirectionIpv4", L"127.0.0.1", settings->redirectIpv4, IP_CAP, settings->settingsPath);
+    GetPrivateProfileStringW(L"Application", L"RedirectionIpv6", L"::1", settings->redirectIpv6, IP_CAP, settings->settingsPath);
     settings->savedBlockedCount = (size_t)GetPrivateProfileIntW(L"Application", L"BlockedCount", 0, settings->settingsPath);
     settings->savedAllowedCount = (size_t)GetPrivateProfileIntW(L"Application", L"AllowedCount", 0, settings->settingsPath);
     settings->savedRedirectedCount = (size_t)GetPrivateProfileIntW(L"Application", L"RedirectedCount", 0, settings->settingsPath);
@@ -119,6 +140,14 @@ static void Settings_LoadInternal(Settings *settings, const wchar_t *folder)
             settings->sources[i].redirectList = GetPrivateProfileIntW(L"Sources", key, 0, settings->settingsPath) != 0;
             _snwprintf_s(key, 64, _TRUNCATE, L"Source%dFile", i);
             settings->sources[i].localFile = GetPrivateProfileIntW(L"Sources", key, 0, settings->settingsPath) != 0;
+            _snwprintf_s(key, 64, _TRUNCATE, L"Source%dLocalModified", i);
+            settings->sources[i].localModified = ReadProfileU64(L"Sources", key, settings->settingsPath);
+            _snwprintf_s(key, 64, _TRUNCATE, L"Source%dOnlineModified", i);
+            settings->sources[i].onlineModified = ReadProfileU64(L"Sources", key, settings->settingsPath);
+            _snwprintf_s(key, 64, _TRUNCATE, L"Source%dRuleCount", i);
+            settings->sources[i].ruleCount = ReadProfileU64(L"Sources", key, settings->settingsPath);
+            _snwprintf_s(key, 64, _TRUNCATE, L"Source%dETag", i);
+            GetPrivateProfileStringW(L"Sources", key, L"", settings->sources[i].entityTag, _countof(settings->sources[i].entityTag), settings->settingsPath);
         }
     }
     Settings_LoadRuleFiles(settings);
@@ -142,6 +171,12 @@ void Settings_Save(Settings *settings)
     WritePrivateProfileStringW(L"Application", L"AdBlockMethod", value, settings->settingsPath);
     WritePrivateProfileStringW(L"Application", L"ConfigurationDirty", settings->configurationDirty ? L"1" : L"0", settings->settingsPath);
     WritePrivateProfileStringW(L"Application", L"CheckSourcesOnStart", settings->checkSourcesOnStart ? L"1" : L"0", settings->settingsPath);
+    WritePrivateProfileStringW(L"Application", L"EnableIpv6", settings->enableIpv6 ? L"1" : L"0", settings->settingsPath);
+    WritePrivateProfileStringW(L"Application", L"DailyUpdate", settings->dailyUpdate ? L"1" : L"0", settings->settingsPath);
+    WritePrivateProfileStringW(L"Application", L"SyncOnUpdate", settings->syncOnUpdate ? L"1" : L"0", settings->settingsPath);
+    { wchar_t mode[4]; _snwprintf_s(mode, 4, _TRUNCATE, L"%d", settings->themeMode); WritePrivateProfileStringW(L"Application", L"ThemeMode", mode, settings->settingsPath); }
+    WritePrivateProfileStringW(L"Application", L"RedirectionIpv4", settings->redirectIpv4, settings->settingsPath);
+    WritePrivateProfileStringW(L"Application", L"RedirectionIpv6", settings->redirectIpv6, settings->settingsPath);
     _snwprintf_s(number, 32, _TRUNCATE, L"%zu", settings->savedBlockedCount);
     WritePrivateProfileStringW(L"Application", L"BlockedCount", number, settings->settingsPath);
     _snwprintf_s(number, 32, _TRUNCATE, L"%zu", settings->savedAllowedCount);
@@ -164,6 +199,14 @@ void Settings_Save(Settings *settings)
         WritePrivateProfileStringW(L"Sources", key, source->redirectList ? L"1" : L"0", settings->settingsPath);
         _snwprintf_s(key, 64, _TRUNCATE, L"Source%dFile", i);
         WritePrivateProfileStringW(L"Sources", key, source->localFile ? L"1" : L"0", settings->settingsPath);
+        _snwprintf_s(key, 64, _TRUNCATE, L"Source%dLocalModified", i);
+        WriteProfileU64(L"Sources", key, source->localModified, settings->settingsPath);
+        _snwprintf_s(key, 64, _TRUNCATE, L"Source%dOnlineModified", i);
+        WriteProfileU64(L"Sources", key, source->onlineModified, settings->settingsPath);
+        _snwprintf_s(key, 64, _TRUNCATE, L"Source%dRuleCount", i);
+        WriteProfileU64(L"Sources", key, source->ruleCount, settings->settingsPath);
+        _snwprintf_s(key, 64, _TRUNCATE, L"Source%dETag", i);
+        WritePrivateProfileStringW(L"Sources", key, source->entityTag, settings->settingsPath);
     }
     (void)value;
 }

@@ -57,6 +57,21 @@
 #define ID_RULE_SOURCE_TOGGLE 1050
 #define ID_RULE_SOURCE_PREVIOUS 1051
 #define ID_RULE_SOURCE_NEXT 1052
+#define ID_PREF_IPV6 1053
+#define ID_PREF_REDIRECT4 1054
+#define ID_PREF_REDIRECT6 1055
+#define ID_PREF_DAILY 1056
+#define ID_PREF_THEME 1057
+#define ID_PREF_SYNC 1058
+#define ID_PREF_GO_UPDATE 1059
+#define ID_PREF_GO_HOSTS 1060
+#define ID_PREF_GO_BACKUP 1061
+#define ID_PREF_EDIT4 1062
+#define ID_PREF_EDIT6 1063
+#define ID_SOURCE_REDIRECT 1065
+#define ID_WELCOME_BACK 1066
+#define ID_WELCOME_NEXT 1067
+#define ID_WELCOME_RETRY 1068
 #define WM_APP_STARTUP_CHECK (WM_APP + 2)
 #define MAX_VISIBLE_RULES 32768
 
@@ -67,6 +82,11 @@ typedef struct HostSource {
     BOOL allowList;
     BOOL redirectList;
     BOOL localFile;
+    /* Update tracking, like HostsSource in the Android app. Unix seconds, 0 = unknown. */
+    ULONGLONG localModified;
+    ULONGLONG onlineModified;
+    ULONGLONG ruleCount;
+    wchar_t entityTag[96];
 } HostSource;
 
 typedef enum AdBlockMethod {
@@ -93,6 +113,12 @@ typedef struct Settings {
     AdBlockMethod method;
     BOOL configurationDirty;
     BOOL checkSourcesOnStart;
+    BOOL enableIpv6;
+    BOOL dailyUpdate;
+    BOOL syncOnUpdate;
+    int themeMode; /* 0 = follow system, 1 = light, 2 = dark */
+    wchar_t redirectIpv4[IP_CAP];
+    wchar_t redirectIpv6[IP_CAP];
     size_t savedBlockedCount;
     size_t savedAllowedCount;
     size_t savedRedirectedCount;
@@ -127,6 +153,7 @@ typedef struct ApplyResult {
     size_t allowedCount;
     size_t redirectedCount;
     int updatedSources;
+    int outdatedSources;
 } ApplyResult;
 
 typedef enum AppPage {
@@ -137,7 +164,12 @@ typedef enum AppPage {
     PAGE_SETUP = 4,
     PAGE_HELP = 5,
     PAGE_LOG = 6,
-    PAGE_SUPPORT = 7
+    PAGE_SUPPORT = 7,
+    PAGE_PREF_UPDATE = 8,
+    PAGE_PREF_HOSTS = 9,
+    PAGE_PREF_BACKUP = 10,
+    PAGE_SYNC = 11,
+    PAGE_WELCOME_SUPPORT = 12
 } AppPage;
 
 typedef enum HomeIcon {
@@ -170,6 +202,10 @@ typedef struct AppState {
     HWND ruleDomainEdit;
     HWND ruleTargetEdit;
     HWND pageText;
+    wchar_t progress[600];
+    BOOL wizard;
+    HWND prefRedirect4;
+    HWND prefRedirect6;
     HFONT font;
     HICON logo;
     HICON homeIcons[HOME_ICON_COUNT];
@@ -218,9 +254,13 @@ BOOL RuleSet_Add(RuleSet *set, const char *domain, const char *target, BOOL allo
 BOOL RuleSet_Contains(const RuleSet *set, const char *domain);
 BOOL RuleSet_IsAllowed(const RuleSet *set, const char *domain);
 void RuleSet_Sort(RuleSet *set);
-BOOL Blocklist_Build(const Settings *settings, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected,
+BOOL Blocklist_Build(Settings *settings, RuleSet *blocked, RuleSet *allowed, RuleSet *redirected,
     RuleSet *sourceBlocked, RuleSet *sourceAllowed, RuleSet *sourceRedirected, ApplyResult *result);
-BOOL Blocklist_CheckSources(const Settings *settings, ApplyResult *result);
+typedef void (*ProgressCallback)(const wchar_t *text);
+void Blocklist_SetProgress(ProgressCallback callback);
+BOOL Blocklist_CheckSources(Settings *settings, ApplyResult *result);
+void Blocklist_CountSources(const Settings *settings, int *upToDate, int *outdated);
+ULONGLONG Blocklist_UnixNow(void);
 BOOL Blocklist_SaveSourceRules(const Settings *settings, const RuleSet *blocked, const RuleSet *allowed, const RuleSet *redirected);
 
 BOOL Hosts_IsActive(const wchar_t *hostsPath);
